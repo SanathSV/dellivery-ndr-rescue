@@ -1,0 +1,17 @@
+# secrets (TMS keys, Sarvam keys)
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Node
+node_modules/
+dist/
+
+# local Claude settings
+.claude/settings.local.json
