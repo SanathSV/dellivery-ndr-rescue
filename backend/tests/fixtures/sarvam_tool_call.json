@@ -1,0 +1,46 @@
+{
+  "id": "20261223_d97d0b48-2456-4b98-99d2-c0ea99992a7a",
+  "choices": [
+    {
+      "finish_reason": "tool_calls",
+      "index": 0,
+      "logprobs": null,
+      "message": {
+        "content": "Kal shaam ko delivery ke liye slot stage kar diya gaya hai.\n",
+        "refusal": null,
+        "reasoning_content": null,
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "id": "call-f14d91ce-b214-4ff0-ad7d-10b2d49b4498",
+            "type": "function",
+            "function": {
+              "name": "stage_reattempt",
+              "arguments": "{\"slot\":\"evening\",\"day_offset\":1}"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "created": 1798025045,
+  "model": "sarvam-105b",
+  "object": "chat.completion",
+  "service_tier": null,
+  "system_fingerprint": null,
+  "usage": {
+    "completion_tokens": 42,
+    "prompt_tokens": 143,
+    "total_tokens": 185,
+    "completion_tokens_details": {
+      "accepted_prediction_tokens": null,
+      "audio_tokens": null,
+      "reasoning_tokens": 0,
+      "rejected_prediction_tokens": null
+    },
+    "prompt_tokens_details": {
+      "audio_tokens": null,
+      "cached_tokens": 32
+    }
+  }
+}

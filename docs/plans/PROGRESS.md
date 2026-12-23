@@ -8,5 +8,8 @@
 12/23/2026
 - Done
 - Next
-- Blocked on
-- learnt
+- Blocked on :"If a customer changes their mind after we've booked, can we rebook once? Does a second booking replace the first on the run, and what time is the run locked?"
+        - If he says it replaces and the lock is 6 am, the rule becomes: the bot may rebook once, before 6 am on the booked day. Otherwise it goes to the desk.
+        - If he says it adds a stop, the answer is always the desk.
+
+- learnt : made AWB DLVS3BFCB22D for testing the system

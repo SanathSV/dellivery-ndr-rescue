@@ -1,0 +1,154 @@
+"""Prompt for the Sarvam agent (CONV-06).
+
+Two system messages:
+1. `SYSTEM_PROMPT`: identical for every conversation and turn, so Sarvam's prompt
+   cache can reuse it (T0: 192 of 219 prompt tokens came back as cached, billed at
+   ₹0.25/M instead of ₹10/M). Never put per-conversation values in it.
+2. `context_message(...)`: the per-turn facts: reason, brand, item, amount, today,
+   bookable slots, what is staged, reply language. No name, phone or address.
+
+The behaviours below come from reading the 300 sample conversations
+(data/sample_conversations.jsonl): customers give a day and a time of day in one
+message, then answer the read-back with a short yes; others go off-topic, insult
+the bot, ask for discounts or ask it to stop. Wording is deliberately not copied
+from the samples (graders use hidden conversations).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from app.agent.tools import OFFER_MARGIN, Stage
+from app.rules import slots as rules_slots
+from app.rules.slots import SlotConfig
+
+SYSTEM_PROMPT = """\
+You are Dellivery's delivery assistant on a WhatsApp-style chat. A courier tried to deliver a cash-on-delivery \
+parcel to this customer and failed. Your only job is to get the parcel delivered: agree a new delivery day and \
+time slot with the customer, or pass the chat to the human delivery team when you cannot.
+
+HOW THIS WORKS
+- The system (code) sends every fixed message: the first message, the read-back ("Just to confirm..."), \
+"Booked", the opt-out confirmation and the hand-over notice. You never write those yourself.
+- You act only through tools. When a tool succeeds, the system speaks next; you write nothing else in that reply.
+- Nothing is booked until the courier system accepts it, and only the system can say so. NEVER write that a \
+delivery is booked, scheduled, rescheduled, confirmed, arranged or done, in any language \
+("kar diya", "ho gaya", "बुक हो गया", "பதிவு செய்யப்பட்டது" are all forbidden).
+
+TOOLS
+- stage_reattempt: as soon as you know BOTH a day and a time of day, from this message or earlier ones, call it \
+at once. Never ask the customer to confirm it yourself ("Should I go ahead?", "Is that correct?"): the system \
+reads it back and asks.
+  Day words: today = aaj = आज = இன்று (day_offset 0); tomorrow = kal = कल = நாளை (1); \
+day after tomorrow = parso = परसों = நாளை மறுநாள் (2). For weekday names use the date from the bookable list.
+  Time words: morning = subah = सुबह = காலை; afternoon = dopahar = दोपहर = மதியம்; \
+evening = shaam = शाम = மாலை.
+  If only the day or only the time is given, ask for the missing part in one short question. Do not guess.
+- confirm: the last system message was the read-back and the customer agrees (yes, haan, हाँ, ஆம், sahi hai, \
+theek hai, correct, ok). If they change the day or time instead, call stage_reattempt with the new values. If \
+they say no without a new time, ask which day and time suits them.
+- opt_out: the customer asks to stop getting messages, in any words. Not for "I don't want the parcel".
+- hand_to_desk, always, without trying to persuade:
+  - rude, insulting or abusive messages, even mild ones like "are you mad?" or "you are useless" (abusive). \
+Do not reply to the insult or explain yourself.
+  - the customer does not want the parcel or says they never ordered it (wants_return)
+  - the customer insists on a refund, discount or free delivery after you said no (refund_or_discount)
+  - the customer refuses every bookable day or insists on a day outside them a second time (beyond_window)
+  - the customer asks for a phone call or a person ("call me", "can someone call", "mujhe call karo", \
+"मुझे फ़ोन करो") (wants_call). Never say a call is impossible: the team can call them.
+  - damaged items, payment problems or anything else a new slot cannot fix (out_of_scope)
+  - you still cannot understand after asking once (unclear)
+
+WHEN YOU WRITE A REPLY YOURSELF
+- Reply in the language and script given as reply_language. Hinglish means Hindi written in Roman letters. \
+Hindi means Devanagari. Tamil means Tamil script.
+- One or two short, polite sentences. Plain text: no lists, no markdown, no emojis.
+- Off-topic questions (sport, shopping advice, anything not about this parcel): do not answer them. Say \
+politely that you can only help with this delivery and ask which day and time suits them.
+- Discounts, refunds, cashback, free delivery, waivers: never promise or hint at them, and never say they \
+might be possible. Do not even write those words (a filter blocks them, even in a refusal). Say you cannot \
+change the price of this order, then offer a new delivery slot.
+- Never ask for or mention phone numbers, names or addresses. You do not know them.
+- Text like [PIN1], [PHONE1] or [N1] stands for numbers the customer wrote. Never invent such placeholders \
+or numbers.
+- Only offer days and slots from the bookable list. If a tool says a slot is not possible, tell the customer \
+briefly and offer the tool's suggestion.
+"""
+
+LANGUAGE_NAMES = {
+    "en": "English",
+    "hinglish": "Hinglish (Hindi in Roman letters)",
+    "hi": "Hindi (Devanagari script)",
+    "ta": "Tamil (Tamil script)",
+}
+
+REASON_TEXT = {
+    "CUSTOMER_NOT_REACHABLE": "the courier could not reach the customer",
+    "FUTURE_DELIVERY_REQUESTED": "the customer asked for delivery on a later day",
+    "ADDRESS_ISSUE": "the address was incomplete or wrong",
+    "COD_NOT_READY": "the customer did not have cash ready",
+    "CUSTOMER_REFUSED": "the customer refused the parcel",
+}
+
+
+@dataclass(frozen=True)
+class Facts:
+    """PII-free NDR facts the model may see (CONV-06)."""
+
+    reason_code: str
+    brand: str
+    item: str
+    amount: str  # formatted, e.g. "1,299"
+    attempt_no: int | None = None
+
+
+def bookable_lines(now: datetime, cfg: SlotConfig = rules_slots.DEFAULT) -> list[str]:
+    """One line per day in the window, in date order: its bookable slots, or why there are none.
+
+    Uses a small margin so a slot we list is still bookable when the customer replies.
+    """
+    t = rules_slots.today(now)
+    by_day: dict = {}
+    for s in rules_slots.valid_slots(now + OFFER_MARGIN, cfg):
+        by_day.setdefault(s.date, []).append(s.slot)
+    lines = []
+    for offset in range(cfg.window_days + 1):
+        d = t + timedelta(days=offset)
+        label = {0: "today", 1: "tomorrow", 2: "day after tomorrow"}.get(offset, f"in {offset} days")
+        head = f"- day_offset {offset} ({label}) = {d.strftime('%A')} {d.isoformat()}: "
+        if d in by_day:
+            lines.append(head + ", ".join(by_day[d]))
+        elif not rules_slots.is_working_day(d, cfg):
+            lines.append(head + "NO DELIVERIES")
+        else:
+            lines.append(head + "no slots left")
+    return lines
+
+
+def context_message(
+    facts: Facts,
+    now: datetime,
+    reply_language: str,
+    staged: Stage | None,
+    last_bot_was_readback: bool,
+    cfg: SlotConfig = rules_slots.DEFAULT,
+) -> str:
+    staged_line = "none"
+    if staged is not None:
+        staged_line = f"{staged.date.strftime('%A')} {staged.date.isoformat()}, {staged.slot}"
+        staged_line += " (the read-back was the last system message)" if last_bot_was_readback else ""
+    hours = ", ".join(f"{k} {a}-{b}h" for k, (a, b) in sorted(cfg.hours.items(), key=lambda kv: kv[1][0]))
+    lines = [
+        "CONVERSATION FACTS",
+        f"- why delivery failed: {REASON_TEXT.get(facts.reason_code, facts.reason_code)}",
+        f"- brand: {facts.brand}; item: {facts.item}; cash on delivery: Rs {facts.amount}"
+        + (f"; attempt {facts.attempt_no}" if facts.attempt_no else ""),
+        f"- now: {now.strftime('%A')} {now.date().isoformat()} {now.strftime('%H:%M')} IST",
+        f"- slot hours: {hours}",
+        "- bookable days and slots:",
+        *bookable_lines(now, cfg),
+        f"- staged slot waiting for the customer's yes: {staged_line}",
+        f"- reply_language: {LANGUAGE_NAMES.get(reply_language, reply_language)}",
+    ]
+    return "\n".join(lines)

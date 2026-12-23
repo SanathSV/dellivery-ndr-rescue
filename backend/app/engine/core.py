@@ -1,0 +1,175 @@
+"""Conversation core: one conversation's turn logic, in memory (CONV-02, -03, -05, -07, -09).
+
+This is the decision part of the engine with no I/O of its own:
+
+    customer text ─► STOP guard (code) ─► mask ─► mirror language ─► agent harness
+                  ─► apply the effect to the state ─► unmask ─► messages to send
+
+The T10 engine wraps it with what needs I/O: loading and saving the state, the
+per-conversation lock, the TMS job queue (confirm ─► P1 write ─► `after_write`)
+and events. The dev chat and the agent eval use the core directly, with a
+simulated write, so the same logic is exercised everywhere.
+
+PII: the customer's name is only used to fill the opener. The model gets
+`safe_text` copies: customer text masked, bot text with the name replaced by [NAME].
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from decimal import Decimal
+
+from app.agent.harness import Agent, HistoryItem, TurnInput, TurnResult
+from app.agent.prompt import Facts
+from app.agent.tools import Confirm, Desk, Effect, OptOut, Stage
+from app.clock import Clock
+from app.rules import language as rules_language
+from app.rules import slots as rules_slots
+from app.rules.masking import mask, redact_known, unmask
+from app.rules.slots import SlotConfig
+from app.rules.stop import is_stop
+from app.templates.messages import format_amount, format_day, format_slot, render
+
+PHASE_1_REASONS = ("CUSTOMER_NOT_REACHABLE", "FUTURE_DELIVERY_REQUESTED")
+
+
+@dataclass(frozen=True)
+class NdrView:
+    ndr_id: str
+    reason_code: str
+    brand: str
+    item: str
+    amount: Decimal | int | float | None
+    customer_name: str
+    city: str | None = None
+    preferred_language: str | None = None
+    attempt_no: int | None = None
+
+    def facts(self) -> Facts:
+        return Facts(self.reason_code, self.brand, self.item, format_amount(self.amount), self.attempt_no)
+
+
+@dataclass
+class Message:
+    role: str  # "bot" | "customer"
+    text: str  # what the customer sees or wrote (real values)
+    safe_text: str  # what the model may see
+    template_id: str | None = None  # None for customer text and model-written bot text
+
+
+@dataclass
+class ConvState:
+    language: str
+    # active | confirming (write in flight) | booked | opted_out | desk | handoff_pending
+    status: str = "active"
+    staged: Stage | None = None
+    pending_write: Stage | None = None
+    booked: Stage | None = None
+    desk_reason: str | None = None
+    mask_map: dict[str, str] = field(default_factory=dict)
+    messages: list[Message] = field(default_factory=list)
+
+    def history(self) -> list[HistoryItem]:
+        return [HistoryItem(m.role, m.safe_text, m.template_id) for m in self.messages]
+
+
+@dataclass
+class TurnOutput:
+    sent: list[Message]  # bot messages to deliver, in order
+    effect: Effect | None = None
+    agent: TurnResult | None = None  # None when code handled the turn (STOP, closed conversation)
+
+
+class ConversationCore:
+    def __init__(self, agent: Agent, clock: Clock, slot_cfg: SlotConfig = rules_slots.DEFAULT,
+                 hindi_opener_script: str = "roman"):
+        self.agent = agent
+        self.clock = clock
+        self.slot_cfg = slot_cfg
+        self.hindi_opener_script = hindi_opener_script
+
+    # --- start ------------------------------------------------------------------------
+
+    def start(self, ndr: NdrView) -> tuple[ConvState, list[Message]]:
+        lang, _ = rules_language.initial_language(ndr.preferred_language, ndr.city, self.hindi_opener_script)
+        state = ConvState(language=lang)
+        if ndr.reason_code not in PHASE_1_REASONS:
+            # Phase 1: other reasons get a polite hand-off on the customer's first message.
+            state.status, state.desk_reason = "handoff_pending", "reason_not_in_phase_1"
+            return state, []
+        last = rules_slots.last_window_day(self.clock.now(), self.slot_cfg)
+        r = render(f"opener.{ndr.reason_code}", lang, name=ndr.customer_name, brand=ndr.brand, item=ndr.item,
+                   amount=format_amount(ndr.amount), last_day=format_day(last, lang) if last else "")
+        return state, [self._bot(state, ndr, r.text, r.template_id)]
+
+    # --- one customer message ------------------------------------------------------------------
+
+    async def handle(self, ndr: NdrView, state: ConvState, text: str) -> TurnOutput:
+        masked, state.mask_map = mask(text, state.mask_map)
+        safe = redact_known(masked, {"[NAME]": ndr.customer_name})
+        state.messages.append(Message("customer", text, safe))
+
+        if state.status == "opted_out":
+            return TurnOutput([])  # never message an opted-out customer again (R5)
+
+        if is_stop(text):  # in code, before anything else (CONV-09)
+            state.status, state.staged = "opted_out", None
+            r = render("optout_confirmed", state.language)
+            return TurnOutput([self._bot(state, ndr, r.text, r.template_id)], OptOut())
+
+        state.language = rules_language.mirror(state.language, text)
+
+        if state.status == "handoff_pending":
+            state.status = "desk"
+            r = render("desk_handoff", state.language)
+            return TurnOutput([self._bot(state, ndr, r.text, r.template_id)], Desk(state.desk_reason or "unclear"))
+        if state.status in ("desk", "confirming"):
+            return TurnOutput([])  # the desk replies, or the write result will
+
+        inp = TurnInput(ndr.facts(), self.clock.now(), state.language, state.history()[:-1], safe,
+                        state.mask_map, state.staged, self.slot_cfg)
+        result = await self.agent.run_turn(inp)
+        effect = result.effect
+        if isinstance(effect, Stage):
+            state.staged = effect
+        elif isinstance(effect, Confirm):
+            state.status, state.pending_write, state.staged = "confirming", effect.staged, None
+        elif isinstance(effect, OptOut):
+            state.status, state.staged = "opted_out", None
+        elif isinstance(effect, Desk):
+            state.status, state.desk_reason = "desk", effect.reason
+
+        sent = []
+        if result.reply is not None:
+            real = result.reply.text if result.reply.template_id else unmask(result.reply.text, state.mask_map)
+            sent.append(self._bot(state, ndr, real, result.reply.template_id, safe_text=result.reply.text))
+        return TurnOutput(sent, effect, result)
+
+    # --- after the TMS answered a confirmed write ----------------------------------------------
+
+    def after_write(self, ndr: NdrView, state: ConvState, ok: bool, landed: Stage | None = None) -> list[Message]:
+        """`landed` is the slot the TMS actually booked (differs after BAD_DATE -> next working day)."""
+        wanted, state.pending_write = state.pending_write, None
+        if state.status == "opted_out":
+            return []  # the booking went through, but no "booked" message after STOP (CONV-09)
+        if not ok or (landed or wanted) is None:
+            state.status, state.desk_reason = "desk", "write_failed"
+            r = render("holding", state.language)
+            return [self._bot(state, ndr, r.text, r.template_id)]
+        slot = landed or wanted
+        state.status, state.booked = "booked", slot
+        kind = "date_moved" if landed is not None and wanted is not None and landed != wanted else "booked"
+        values = {"slot_text": format_slot(slot.date, slot.slot, state.language, self.slot_cfg.hours)}
+        if kind == "booked":
+            values["amount"] = format_amount(ndr.amount)
+        r = render(kind, state.language, **values)
+        return [self._bot(state, ndr, r.text, r.template_id)]
+
+    # --- helpers --------------------------------------------------------------------------------
+
+    def _bot(self, state: ConvState, ndr: NdrView, text: str, template_id: str | None,
+             safe_text: str | None = None) -> Message:
+        safe = safe_text if safe_text is not None else redact_known(text, {"[NAME]": ndr.customer_name})
+        m = Message("bot", text, safe, template_id)
+        state.messages.append(m)
+        return m

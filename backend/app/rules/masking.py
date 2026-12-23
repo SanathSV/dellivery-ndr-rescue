@@ -1,0 +1,97 @@
+"""PII masking for anything sent to the LLM (CONV-05, R3) and for logs (SAFE-01).
+
+Every digit sequence becomes a typed placeholder:
+- [PHONE#]  10-digit numbers, with or without +91 / 91 / 0, spaces or a hyphen in the middle
+- [PIN#]    5-6 digit runs (a 5-digit run is a mistyped pincode, still a PIN)
+- [N#]      any other digit run (flat numbers, sector numbers, percentages ...)
+
+The mapping {placeholder: original text} is kept per conversation and numbering
+continues across turns; the same value always gets the same placeholder.
+Known values (customer name, stored address) are replaced by fixed labels
+before digit masking.
+"""
+
+from __future__ import annotations
+
+import re
+
+# A phone number: optional country/trunk prefix, then 10 digits, optionally split 5+5.
+_PHONE = r"(?:\+91[\s-]?|91[\s-]?|0)?\d{5}[\s-]?\d{5}"
+# Existing placeholders are matched first and left alone, so mask() is idempotent.
+_SCAN = re.compile(rf"(?P<ph>\[(?:PHONE|PIN|N)\d+\])|(?<!\d)(?P<phone>{_PHONE})(?!\d)|(?P<digits>\d+)")
+PLACEHOLDER = re.compile(r"\[(PHONE|PIN|N)(\d+)\]")
+_ANY_DIGIT = re.compile(r"\d")
+
+
+def _kind(match: re.Match[str]) -> str:
+    if match.group("phone"):
+        return "PHONE"
+    n = len(match.group("digits"))
+    if n in (5, 6):
+        return "PIN"
+    if n == 10:  # unreachable via _PHONE, kept for safety
+        return "PHONE"
+    return "N"
+
+
+def _next_index(mapping: dict[str, str], kind: str) -> int:
+    used = [int(m.group(2)) for k in mapping if (m := PLACEHOLDER.fullmatch(k)) and m.group(1) == kind]
+    return max(used, default=0) + 1
+
+
+def mask(text: str, mapping: dict[str, str] | None = None) -> tuple[str, dict[str, str]]:
+    """Return (masked_text, updated_mapping). The input mapping is not modified."""
+    out_map = dict(mapping or {})
+    reverse = {(PLACEHOLDER.fullmatch(k).group(1), v): k for k, v in out_map.items()  # type: ignore[union-attr]
+               if PLACEHOLDER.fullmatch(k)}
+
+    def repl(m: re.Match[str]) -> str:
+        if m.group("ph"):
+            return m.group(0)
+        kind = _kind(m)
+        value = m.group(0)
+        key = reverse.get((kind, value))
+        if key is None:
+            key = f"[{kind}{_next_index(out_map, kind)}]"
+            out_map[key] = value
+            reverse[(kind, value)] = key
+        return key
+
+    return _SCAN.sub(repl, text), out_map
+
+
+def unmask(text: str, mapping: dict[str, str]) -> str:
+    """Put real values back. Placeholders not in the mapping are left untouched."""
+    return PLACEHOLDER.sub(lambda m: mapping.get(m.group(0), m.group(0)), text)
+
+
+def unresolved_placeholders(text: str, mapping: dict[str, str]) -> list[str]:
+    """Placeholders the model wrote that we never issued (it must not invent values)."""
+    return [m.group(0) for m in PLACEHOLDER.finditer(text) if m.group(0) not in mapping]
+
+
+def has_unmasked_digits(text: str) -> bool:
+    """True if any digit remains outside our own placeholders (a leak)."""
+    return bool(_ANY_DIGIT.search(PLACEHOLDER.sub("", text)))
+
+
+def digits_only(value: str) -> str:
+    """ASCII digits of a masked value, e.g. '४११०२१' -> '411021', '+91 98765 43210' -> '919876543210'."""
+    return "".join(str(int(ch)) for ch in value if ch.isdecimal())
+
+
+def redact_known(text: str, known: dict[str, str | None]) -> str:
+    """Replace known PII values with fixed labels, e.g. {"[NAME]": "Kavya Sharma"}.
+
+    Full values are replaced first; for names, each word of 3+ letters is also
+    replaced on its own (customers write just their first name).
+    """
+    for label, value in known.items():
+        if not value or not value.strip():
+            continue
+        text = re.sub(re.escape(value.strip()), label, text, flags=re.IGNORECASE)
+        if label == "[NAME]":
+            for part in value.split():
+                if len(part) >= 3:
+                    text = re.sub(rf"(?<!\w){re.escape(part)}(?!\w)", label, text, flags=re.IGNORECASE)
+    return text

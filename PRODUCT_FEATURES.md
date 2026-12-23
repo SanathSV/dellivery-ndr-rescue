@@ -166,6 +166,7 @@ A mismatch makes the job `failed`, adds a desk item (`tms_mismatch`), and stops 
 **TMS-08 422 handling (M).** A 422 is never retried.
 - **`BAD_DATE` on a re-attempt:** compute the next working-day slot inside the window. Rewrite with the **same** key (a 422 is not stored under the key; verified). Tell the customer the new date; they can object, in which case the case goes to the desk. If no valid slot is left in the window, go to the desk.
 - **`NOT_SERVICEABLE`:** ask the customer for the pincode again (if they are still in the chat), otherwise go to the desk.
+- **`409 OPTED_OUT`:** never retried; the job fails and no message goes to the customer (they opted out). Recorded as an event.
 - **Any other 4xx:** go to the desk with the error text.
 
 **TMS-09 Write ordering (M).**
@@ -289,6 +290,7 @@ The model has no discount or refund tool. Costs (tokens in/out × price) are wri
   4. drop any unconfirmed staged change
   5. send exactly one confirmation
 - Writes the customer already confirmed still go through, but no "booked" message is sent.
+- **Order (decided 23 Dec 2026, option A):** the TMS refuses every write after an opt-out (`409 OPTED_OUT`), so the opt-out job for an NDR `depends_on` any confirmed write for the same NDR that is queued or in flight. The booking lands first, then the opt-out runs at P0. If there is no such write, the opt-out runs at once.
 - The `opt_out` tool covers reworded opt-outs.
 - *Acceptance:* after STOP, no message (reminder, desk, new NDR opener) reaches that phone. This is enforced by a send-time check under the lock.
 
@@ -555,6 +557,7 @@ All metrics are filterable by brand, language, reason and date range. EVAL conve
 
 **Open questions:**
 - **Karan:** default slot hours; after how many days or attempts does a shipment auto-RTO (backlog cut-off)?
+- **Karan:** may the bot rebook once after a change of mind, with a fixed second key (`{ndr_id}:reattempt:2`)? The sandbox accepts it and overwrites `next_attempt`, but it adds a second `REATTEMPT_SCHEDULED` to the timeline. That is what the brief calls a double booking, unless the real TMS replaces the first booking on the courier's run. Until answered, TMS-10 stands (changes go to the desk).
 - **Ritu:** is the 30-min target daytime-only? Default brand rules (prepaid allowed? high-value threshold)?
 - **Legal:** do zero retention and placeholder masking cover the remaining street and landmark text?
 
@@ -597,7 +600,8 @@ All metrics are filterable by brand, language, reason and date range. EVAL conve
 | Feed | Insertion order (not time). New NDRs are appended. Any write closes the NDR, so offset pages shift. `total` and `next_page` are in every page |
 | Idempotency | Same key → no second booking. **New key on the same AWB → second `REATTEMPT_SCHEDULED`.** Same key + different body after success → `200` with the original result, change ignored. A `422` is not stored under the key |
 | Side effects | Address update and payment-mode leave `status: NDR`, `next_attempt: null`, NDR open. Prepaid → `PREPAID_PENDING` + `payment_link`. RTO → `RTO_CONFIRMED`. RTO followed by a re-attempt are **both accepted** |
-| Rejections | `422 BAD_DATE` ("date must be between <today> and <today+3>", Sundays excluded). `422 NOT_SERVICEABLE` |
+| Rejections | `422 BAD_DATE` ("date must be between <today> and <today+3>", Sundays excluded). `422 BAD_SLOT` ("slot must be morning, afternoon or evening"). `422 NOT_SERVICEABLE`. `404 NOT_FOUND` (unknown AWB). `401 UNAUTHORIZED` (bad key) |
+| Opt-out effects (verified 23 Dec 2026) | After an opt-out, **every other write on that shipment is refused with `409 OPTED_OUT`** ("Customer opted out of messages"), checked before body validation. A second opt-out still returns 200. Opted-out NDRs **stay in the open feed** |
 | Pincodes | `{pincode, valid, serviceable}`, no city. `40002` → invalid. `999999` → valid, not serviceable |
 | Test NDRs | Random ids (e.g. `NDRS9BF5EA92`). Phone numbers reuse seed customers' numbers |
 | Seed data | 2,000 NDRs, attempt times spread over the previous 5 days and across 24 h (45% between 21:00 and 08:00 IST). All COD. Unique phones |

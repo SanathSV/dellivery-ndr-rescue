@@ -83,6 +83,7 @@ About 18% of cash-on-delivery shipments fail the first attempt (an NDR). The des
 - **Karan:**
   - What hours should the morning, afternoon and evening slots default to? They are editable in admin.
   - After how many days or attempts does a shipment go back to the brand automatically?
+  - If a customer changes their mind after we've booked a re-attempt, can we send one more reschedule (with a new key)? Does the second booking replace the first on the courier's run sheet, or does the courier get both? Until we know, changes go to the desk.
 - **Ritu:**
   - Is the 30-minute target for daytime only?
   - Default brand rules: is prepaid allowed? Above what order value should a case go to the desk?

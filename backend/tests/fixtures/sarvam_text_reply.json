@@ -1,0 +1,37 @@
+{
+  "id": "20261223_6230c362-0e40-497c-9e83-66d68c053c5d",
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "logprobs": null,
+      "message": {
+        "content": "Mujhe is baare mein jaankari nahi hai. Agar aap delivery reschedule karna chahte hain, toh kripya din aur samay batayein.",
+        "refusal": null,
+        "reasoning_content": null,
+        "role": "assistant",
+        "tool_calls": null
+      }
+    }
+  ],
+  "created": 1798025048,
+  "model": "sarvam-105b",
+  "object": "chat.completion",
+  "service_tier": null,
+  "system_fingerprint": null,
+  "usage": {
+    "completion_tokens": 34,
+    "prompt_tokens": 142,
+    "total_tokens": 176,
+    "completion_tokens_details": {
+      "accepted_prediction_tokens": null,
+      "audio_tokens": null,
+      "reasoning_tokens": 0,
+      "rejected_prediction_tokens": null
+    },
+    "prompt_tokens_details": {
+      "audio_tokens": null,
+      "cached_tokens": 96
+    }
+  }
+}

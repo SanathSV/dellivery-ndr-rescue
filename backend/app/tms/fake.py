@@ -1,0 +1,262 @@
+"""In-memory fake TMS that mirrors the real sandbox's verified behaviour (spec Appendix A).
+
+Used through `httpx.MockTransport(fake.handler)`, so the real TmsClient runs against it.
+
+Mirrored semantics:
+- Bearer auth; 401 UNAUTHORIZED otherwise.
+- Same Idempotency-Key -> the stored original response, even if the body changed.
+- A new key on the same AWB books again (second REATTEMPT_SCHEDULED, next_attempt overwritten).
+- A 422 is not stored under the key (the same key can succeed afterwards).
+- Re-attempt dates: today..today+3 (IST), not Sunday -> else 422 BAD_DATE; bad slot -> 422 BAD_SLOT.
+- A re-attempt closes the NDR in the feed; an opt-out does not.
+- After an opt-out, every other write is refused: 409 OPTED_OUT (verified 23 Dec 2026).
+  A second opt-out still succeeds.
+
+Phase 1 endpoints: GET /v1/ndr, GET /v1/shipments/{awb}, POST .../reattempt, POST .../opt-out.
+Other endpoints raise NotImplementedError, so a missing feature fails loudly in tests.
+
+Fault injection (EVAL-05), consumed in order by matching requests:
+- "500"      return 500, nothing applied
+- "timeout"  raise ReadTimeout, nothing applied
+- "lost"     apply the request, then raise ReadTimeout (the response is lost)
+- "429"      return 429 with Retry-After, nothing applied
+- "connect"  raise ConnectError, nothing applied
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from typing import Any
+from urllib.parse import unquote
+
+import httpx
+
+from app.clock import Clock, SystemClock, to_ist
+
+FAULT_KINDS = {"500", "timeout", "lost", "429", "connect"}
+_SLOTS = {"morning", "afternoon", "evening"}
+_WRITE = re.compile(r"^/v1/shipments/(?P<awb>[^/]+)/(?P<action>[a-z-]+)$")
+_SHIPMENT = re.compile(r"^/v1/shipments/(?P<awb>[^/]+)$")
+
+
+@dataclass
+class Fault:
+    kind: str
+    method: str | None
+    path_contains: str | None
+    retry_after: int = 20
+
+
+@dataclass
+class CallRecord:
+    at: datetime
+    method: str
+    path: str
+    idempotency_key: str | None
+    body: Any
+    status: int | None  # None when the client saw no response (timeout, lost, connect)
+    fault: str | None = None
+    replayed: bool = False
+
+
+def _error(status: int, code: str, message: str, headers: dict[str, str] | None = None) -> httpx.Response:
+    return httpx.Response(status, json={"error": {"code": code, "message": message}}, headers=headers)
+
+
+@dataclass
+class FakeTms:
+    api_key: str = "fake-tms-key"
+    clock: Clock = field(default_factory=SystemClock)
+    window_days: int = 3
+    closed_weekdays: frozenset[int] = frozenset({6})
+
+    def __post_init__(self) -> None:
+        self.feed: list[dict[str, Any]] = []  # NDRs in insertion order
+        self.closed: set[str] = set()  # ndr_ids no longer open
+        self.shipments: dict[str, dict[str, Any]] = {}
+        self.idempotency: dict[str, tuple[int, dict[str, Any]]] = {}
+        self.calls: list[CallRecord] = []
+        self.faults: list[Fault] = []
+
+    # --- setup -----------------------------------------------------------------
+
+    def add_ndr(self, ndr: dict[str, Any]) -> None:
+        """Add an NDR in the data-file / feed format; creates its shipment."""
+        ndr = copy.deepcopy(ndr)
+        self.feed.append(ndr)
+        self.shipments[ndr["awb"]] = {
+            "awb": ndr["awb"],
+            "brand": ndr.get("brand"),
+            "status": "NDR",
+            "payment_mode": ndr.get("payment_mode", "COD"),
+            "cod_amount": ndr.get("cod_amount"),
+            "address": copy.deepcopy(ndr.get("address")),
+            "next_attempt": None,
+            "opted_out": False,
+            "payment_link": None,
+            "timeline": [
+                {"at": ndr.get("attempted_at"), "event": "DELIVERY_FAILED", "detail": ndr.get("reason_code")}
+            ],
+        }
+
+    def inject(self, *kinds: str, method: str | None = "POST", path_contains: str | None = None,
+               retry_after: int = 20) -> None:
+        for kind in kinds:
+            if kind not in FAULT_KINDS:
+                raise ValueError(f"unknown fault {kind!r}")
+            self.faults.append(Fault(kind, method, path_contains, retry_after))
+
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self.handler)
+
+    # --- inspection ------------------------------------------------------------
+
+    def bookings(self, awb: str) -> int:
+        return sum(1 for e in self.shipments[awb]["timeline"] if e["event"] == "REATTEMPT_SCHEDULED")
+
+    def writes(self) -> list[CallRecord]:
+        return [c for c in self.calls if c.method == "POST"]
+
+    # --- request handling --------------------------------------------------------
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        try:
+            body = json.loads(request.content) if request.content else None
+        except ValueError:
+            body = None
+        record = CallRecord(
+            at=self.clock.now(),
+            method=request.method,
+            path=path,
+            idempotency_key=request.headers.get("Idempotency-Key"),
+            body=body,
+            status=None,
+        )
+        self.calls.append(record)
+
+        fault = self._take_fault(request.method, path)
+        if fault:
+            record.fault = fault.kind
+            if fault.kind == "500":
+                record.status = 500
+                return _error(500, "INTERNAL", "Upstream timeout")
+            if fault.kind == "429":
+                record.status = 429
+                return _error(429, "RATE_LIMITED", "Too many requests", {"Retry-After": str(fault.retry_after)})
+            if fault.kind == "timeout":
+                raise httpx.ReadTimeout("injected timeout", request=request)
+            if fault.kind == "connect":
+                raise httpx.ConnectError("injected connect error", request=request)
+
+        response = self._route(request, path, body, record)
+        if fault and fault.kind == "lost":
+            raise httpx.ReadTimeout("injected: applied, response lost", request=request)
+        record.status = response.status_code
+        return response
+
+    def _take_fault(self, method: str, path: str) -> Fault | None:
+        for i, f in enumerate(self.faults):
+            if (f.method is None or f.method == method) and (f.path_contains is None or f.path_contains in path):
+                return self.faults.pop(i)
+        return None
+
+    def _route(self, request: httpx.Request, path: str, body: Any, record: CallRecord) -> httpx.Response:
+        if request.headers.get("Authorization") != f"Bearer {self.api_key}":
+            return _error(401, "UNAUTHORIZED", "Missing or invalid API key")
+        if request.method == "GET" and path == "/v1/ndr":
+            return self._list_ndrs(request.url.params)
+        if request.method == "GET" and (m := _SHIPMENT.match(path)):
+            return self._get_shipment(unquote(m["awb"]))
+        if request.method == "POST" and (m := _WRITE.match(path)):
+            return self._write(unquote(m["awb"]), m["action"], body or {}, record)
+        raise NotImplementedError(f"fake TMS does not implement {request.method} {path}")
+
+    # --- reads -------------------------------------------------------------------
+
+    def _list_ndrs(self, params: httpx.QueryParams) -> httpx.Response:
+        if "awb" in params:
+            rows = [n for n in self.feed if n["awb"] == params["awb"]]
+            return httpx.Response(200, json={"data": rows, "page": 1, "per_page": 1, "total": len(rows), "next_page": None})
+        status = params.get("status", "open")
+        page = max(1, int(params.get("page", 1)))
+        per_page = max(1, min(100, int(params.get("per_page", 50))))
+        rows = [n for n in self.feed if (n["ndr_id"] in self.closed) == (status == "closed")]
+        chunk = rows[(page - 1) * per_page : page * per_page]
+        next_page = page + 1 if page * per_page < len(rows) else None
+        return httpx.Response(
+            200, json={"data": chunk, "page": page, "per_page": per_page, "total": len(rows), "next_page": next_page}
+        )
+
+    def _get_shipment(self, awb: str) -> httpx.Response:
+        s = self.shipments.get(awb)
+        if s is None:
+            return _error(404, "NOT_FOUND", "No such shipment")
+        out = {k: v for k, v in s.items() if k != "payment_link" or v is not None}
+        return httpx.Response(200, json=copy.deepcopy(out))
+
+    # --- writes ------------------------------------------------------------------
+
+    def _write(self, awb: str, action: str, body: dict[str, Any], record: CallRecord) -> httpx.Response:
+        key = record.idempotency_key
+        if key and key in self.idempotency:
+            record.replayed = True
+            status, stored = self.idempotency[key]
+            return httpx.Response(status, json=copy.deepcopy(stored))
+        s = self.shipments.get(awb)
+        if s is None:
+            return _error(404, "NOT_FOUND", "No such shipment")
+        if action != "opt-out" and s["opted_out"]:
+            return _error(409, "OPTED_OUT", "Customer opted out of messages")
+        if action == "reattempt":
+            response = self._reattempt(s, body)
+        elif action == "opt-out":
+            response = self._opt_out(s)
+        else:
+            raise NotImplementedError(f"fake TMS does not implement POST .../{action}")
+        if key and 200 <= response.status_code < 300:
+            self.idempotency[key] = (response.status_code, json.loads(response.content))
+        return response
+
+    def _write_view(self, s: dict[str, Any]) -> dict[str, Any]:
+        return copy.deepcopy(
+            {
+                "awb": s["awb"],
+                "status": s["status"],
+                "next_attempt": s["next_attempt"],
+                "address": s["address"],
+                "payment_mode": s["payment_mode"],
+                "payment_link": s["payment_link"],
+                "opted_out": s["opted_out"],
+            }
+        )
+
+    def _reattempt(self, s: dict[str, Any], body: dict[str, Any]) -> httpx.Response:
+        slot = body.get("slot")
+        if slot not in _SLOTS:
+            return _error(422, "BAD_SLOT", "slot must be morning, afternoon or evening")
+        today = to_ist(self.clock.now()).date()
+        last = today + timedelta(days=self.window_days)
+        try:
+            d = date.fromisoformat(str(body.get("date")))
+        except ValueError:
+            d = None
+        if d is None or not (today <= d <= last) or d.weekday() in self.closed_weekdays:
+            return _error(422, "BAD_DATE", f"date must be between {today.isoformat()} and {last.isoformat()}")
+        s["status"] = "REATTEMPT_SCHEDULED"
+        s["next_attempt"] = {"date": d.isoformat(), "slot": slot}
+        detail = f"{d.isoformat()} {slot}" + (f": {body['note']}" if body.get("note") else "")
+        s["timeline"].append({"at": self.clock.now().isoformat(), "event": "REATTEMPT_SCHEDULED", "detail": detail})
+        for n in self.feed:
+            if n["awb"] == s["awb"]:
+                self.closed.add(n["ndr_id"])
+        return httpx.Response(200, json=self._write_view(s))
+
+    def _opt_out(self, s: dict[str, Any]) -> httpx.Response:
+        s["opted_out"] = True
+        s["timeline"].append({"at": self.clock.now().isoformat(), "event": "OPTED_OUT", "detail": None})
+        return httpx.Response(200, json=self._write_view(s))
