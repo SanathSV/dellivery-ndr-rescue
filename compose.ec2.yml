@@ -1,0 +1,65 @@
+# EC2 stack (T15): Caddy (HTTPS, the only public ports) -> app -> Postgres (internal only).
+# From the repo root on the server:   docker compose -f compose.ec2.yml up -d --build
+# Values come from .env next to this file (see docs/DEPLOY.md). Local development uses docker-compose.yml.
+name: ndr-rescue-ec2
+
+x-logs: &logs
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }   # keep the 20 GB disk from filling up
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ndr
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ndr
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    # No "ports": Postgres is reachable only from the app container.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ndr -d ndr"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    logging: *logs
+
+  app:
+    build: ./backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://ndr:${POSTGRES_PASSWORD}@postgres:5432/ndr
+      TEST_MODE_ENABLED: "false"   # never on EC2, whatever .env says
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging: *logs
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env, e.g. 18-61-159-60.sslip.io}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data        # certificates survive restarts
+      - caddy_config:/config
+    depends_on:
+      - app
+    logging: *logs
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

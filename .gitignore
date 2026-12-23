@@ -16,3 +16,7 @@ dist/
 # local Claude settings
 .claude/settings.local.json
 .pytest_cache/
+
+# deploy keys
+*.pem
+*.tgz

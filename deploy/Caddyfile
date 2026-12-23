@@ -1,0 +1,6 @@
+# The only public entry point: HTTPS on 443 (80 only redirects and answers the certificate check).
+# Judges send their TMS key in the request body, so plain HTTP is never served.
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy app:8000
+}

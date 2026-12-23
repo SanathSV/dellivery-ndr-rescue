@@ -22,8 +22,10 @@ backend/
                   agent_eval.py (sample conversations through the real agent)
 eval/             our own harder agent cases (kept apart from the client's samples)
 data/             pilot pack (read only)
-docs/             discovery note, roadmap, phase plans
-docker-compose.yml  Postgres 16 on 127.0.0.1:5433
+docs/             discovery note, roadmap, phase plans, DEPLOY.md (EC2 runbook)
+docker-compose.yml  local development: Postgres 16 on 127.0.0.1:5433
+compose.ec2.yml   EC2: Caddy (HTTPS) + app (backend/Dockerfile) + Postgres; see docs/DEPLOY.md
+deploy/           Caddyfile
 ```
 
 ## Setup (local)
