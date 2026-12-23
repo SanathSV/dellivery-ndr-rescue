@@ -69,7 +69,7 @@ echo "    installed $VERSION"
 main "$@"
 REMOTE
 
-LIVE="$(ssh "$HOST" cat ~/ndr-rescue/DEPLOYED)"
+LIVE="$(ssh "$HOST" 'cat ~/ndr-rescue/DEPLOYED' || echo unknown)"   # quoted: ~ is the server's home
 if [ "$LIVE" != "$VERSION" ]; then
   echo "The server reports version '$LIVE', not $VERSION: the install did not finish. Nothing else was changed."
   exit 1
