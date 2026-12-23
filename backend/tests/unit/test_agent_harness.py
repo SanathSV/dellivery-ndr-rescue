@@ -133,17 +133,33 @@ async def test_model_day_that_contradicts_the_customer_is_sent_back():
     assert tool_msg["ok"] is False and tool_msg["customer_day_offset"] == 2
 
 
-async def test_sunday_gets_an_alternative_and_no_stage():
-    """The tool refuses Sunday and suggests Monday; the model offers it (no stage until they agree)."""
-    llm = FakeLlm(
-        said(None, call("stage_reattempt", date="2026-12-27", slot="morning")),
-        said("We don't deliver on Sunday. Is Monday 28 Dec morning OK?"),
-    )
+async def test_sunday_is_refused_and_code_offers_monday_as_a_read_back():
+    """The tool refuses Sunday; code stages the nearest slot and asks for a yes with its own template."""
+    llm = FakeLlm(said(None, call("stage_reattempt", date="2026-12-27", slot="morning")))
     inp = turn("Sunday morning")
     inp.now = ist(2026, 12, 26, 10, 0)  # Saturday: Sunday is inside the window but closed
     r = await run(llm, inp)
-    assert r.effect is None and r.guards == [] and "Monday" in r.reply.text
-    assert json.loads(llm.requests[1][-1]["content"])["suggest"]["date"] == "2026-12-28"
+    assert r.effect == Stage("reattempt", date(2026, 12, 28), "morning") and r.effect.offered_instead
+    assert r.reply.template_id == "readback.alternative.en" and "Mon 28 Dec" in r.reply.text
+    assert r.rounds == 1
+
+
+async def test_yes_to_the_offered_slot_confirms_it():
+    staged = Stage("reattempt", date(2026, 12, 28), "morning", offered_instead=True)
+    offer = HistoryItem("bot", "That slot isn't available ...", "readback.alternative.en")
+    r = await run(FakeLlm(said(None, call("confirm"))), turn("ok", history=[offer], staged=staged))
+    assert r.effect == Confirm(staged)
+
+
+async def test_model_cannot_stage_another_day_than_the_weekday_asked_for():
+    """'Sunday' on a Tuesday is outside the window; staging Thursday instead is refused (X05)."""
+    llm = FakeLlm(
+        said(None, call("stage_reattempt", day_offset=2, slot="morning")),
+        said("We can only deliver up to Friday 25 Dec. Which day until then suits you?"),
+    )
+    r = await run(llm, turn("Sunday morning please"))
+    assert r.effect is None
+    assert json.loads(llm.requests[1][-1]["content"])["problem"] == "day does not match the customer's words"
 
 
 async def test_rounds_exhausted_falls_back_to_a_template():
@@ -183,3 +199,56 @@ def test_claims_lexicon_examples():
     assert find_claims("பதிவு செய்யப்பட்டது")
     assert not find_claims("Which day and time suits you?")
     assert not find_claims("Kaunsa din aur samay theek rahega?")
+
+
+async def test_a_written_date_reaches_the_model_as_a_weekday_and_is_cross_checked():
+    llm = FakeLlm(
+        said(None, call("stage_reattempt", day_offset=3, slot="afternoon")),  # wrong: 24th is Thursday (+2)
+        said(None, call("stage_reattempt", day_offset=2, slot="afternoon")),
+    )
+    masked, m = mask("24th dec afternoon", {}, today=NOW.date())
+    r = await run(llm, TurnInput(FACTS, NOW, "en", [], masked, m))
+    facts = llm.requests[0][1]["content"]
+    assert "[DATE1] = Thursday, day_offset 2" in facts
+    assert "24th" not in json.dumps(llm.requests[0])
+    assert r.effect == Stage("reattempt", THU, "afternoon")
+
+
+async def test_the_same_reply_twice_is_not_sent():
+    same = "Which day and time works for you?"
+    llm = FakeLlm(said(same), said(None, call("hand_to_desk", reason="unclear")))
+    hist = [HistoryItem("customer", "[N1] baje"), HistoryItem("bot", same)]
+    r = await run(llm, turn("[N1] baje please", history=hist))
+    assert r.guards == ["repeated_reply"] and r.effect == Desk("unclear")
+
+
+async def test_reworded_opt_out_is_enforced_even_if_the_model_keeps_chatting():
+    """Live eval 23 Dec: 'stop bhejna band karo' got 'Theek hai... lekin kaunsa din?' and no opt-out."""
+    chatty = said("Theek hai, main ab message nahi bhejunga. Lekin kaunsa din theek rahega?")
+    r = await run(FakeLlm(chatty, chatty), turn("stop bhejna band karo", "hinglish"))
+    assert r.guards == ["missed_opt_out", "opt_out_by_rule"]
+    assert isinstance(r.effect, OptOut) and r.reply.template_id == "optout_confirmed.hinglish"
+
+
+async def test_one_nudge_is_usually_enough_for_opt_out():
+    llm = FakeLlm(said("Ok, which day?"), said(None, call("opt_out")))
+    r = await run(llm, turn("please stop messaging me"))
+    assert r.guards == ["missed_opt_out"] and isinstance(r.effect, OptOut)
+
+
+async def test_first_ask_for_a_later_day_is_answered_not_handed_over():
+    llm = FakeLlm(
+        said(None, call("hand_to_desk", reason="beyond_window")),
+        said(None, call("stage_reattempt", day_offset=6, slot="evening")),
+        said("We can deliver up to Friday 25 Dec. Which day until then suits you?"),
+    )
+    r = await run(llm, turn("next Monday evening"))
+    assert r.effect is None and "Friday" in r.reply.text
+    assert [json.loads(m["content"])["ok"] for m in llm.requests[-1] if m["role"] == "tool"] == [False, False]
+
+
+async def test_insisting_on_a_later_day_goes_to_the_desk():
+    hist = [HistoryItem("customer", "next Monday evening"), HistoryItem("bot", "We can deliver up to Friday 25 Dec.")]
+    r = await run(FakeLlm(said(None, call("hand_to_desk", reason="beyond_window"))),
+                  turn("no, only Monday", history=hist))
+    assert r.effect == Desk("beyond_window")

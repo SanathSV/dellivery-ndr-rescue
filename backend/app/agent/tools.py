@@ -40,6 +40,9 @@ class Stage:
     action: str  # "reattempt" in Phase 1
     date: date
     slot: str
+    # True when the customer asked for a slot we can't book and code offers this one
+    # instead (read back with its own template). Not part of equality.
+    offered_instead: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -70,9 +73,11 @@ EFFECT_RANK = {OptOut: 4, Desk: 3, Confirm: 2, Stage: 1}
 class ToolContext:
     now: datetime
     customer_text: str  # the current masked customer message (for cross-checks)
+    dates: dict[str, date] = field(default_factory=dict)  # [DATE#] placeholders -> the date they mean
     staged: Stage | None = None
     last_bot_was_readback: bool = False
     slot_cfg: SlotConfig = field(default_factory=lambda: rules_slots.DEFAULT)
+    earlier_customer_turns: int = 0  # customer messages before this one
 
 
 @dataclass(frozen=True)
@@ -98,13 +103,14 @@ def _fn(name: str, description: str, properties: dict[str, Any], required: list[
 SCHEMAS: list[dict[str, Any]] = [
     _fn(
         "stage_reattempt",
-        "Propose a new delivery day and time slot that the customer asked for. Use when the customer has "
-        "named BOTH a day and a time of day (in this message or together with an earlier one). Give "
-        "day_offset (0 today, 1 tomorrow, 2 day after tomorrow, 3) or date (YYYY-MM-DD from the bookable "
-        "list), not both. The system checks it and reads it back to the customer.",
+        "Propose the delivery day and time slot the customer asked for. Use when the customer has named "
+        "BOTH a day and a time of day (in this message or together with an earlier one). Pass exactly what "
+        "they asked, even if it is not bookable: the system checks it, reads it back, or offers the nearest "
+        "bookable slot. Give day_offset (0 today, 1 tomorrow, 2 day after tomorrow, ...) or date "
+        "(YYYY-MM-DD), not both.",
         {
-            "day_offset": {"type": "integer", "minimum": 0, "maximum": 3},
-            "date": {"type": "string", "description": "YYYY-MM-DD, only for weekday names like 'Friday'"},
+            "day_offset": {"type": "integer", "minimum": 0, "maximum": 14},
+            "date": {"type": "string", "description": "YYYY-MM-DD, for weekday names like 'Friday' or a [DATE#]"},
             "slot": {"type": "string", "enum": list(rules_slots.SLOT_NAMES)},
         },
         ["slot"],
@@ -157,6 +163,23 @@ def _slot_ref(now: datetime, s: rules_slots.Slot) -> dict[str, Any]:
     }
 
 
+def said_date(ctx: ToolContext) -> date | None:
+    """The one date the customer's current message names (words or [DATE#]); None if none or several.
+
+    A weekday counts even outside the bookable window: "Sunday" on a Tuesday is the 27th, so
+    the model cannot quietly stage Thursday for it (seen in extra case X05, 23 Dec).
+    """
+    named = {d for key, d in ctx.dates.items() if key in ctx.customer_text}
+    by_words = rules_slots.extract_date(ctx.now, ctx.customer_text, ctx.slot_cfg)
+    if by_words is not None:
+        named.add(by_words)
+    weekday = rules_slots.extract_weekday(ctx.customer_text)
+    if weekday is not None and rules_slots.extract_day_offset(ctx.customer_text) is None:
+        t = rules_slots.today(ctx.now)
+        named.add(t + timedelta(days=(weekday - t.weekday()) % 7))
+    return named.pop() if len(named) == 1 else None
+
+
 def stage_reattempt(ctx: ToolContext, args: dict[str, Any]) -> ToolOutcome:
     slot = args.get("slot")
     offset, iso = args.get("day_offset"), args.get("date")
@@ -181,14 +204,17 @@ def stage_reattempt(ctx: ToolContext, args: dict[str, Any]) -> ToolOutcome:
 
     # Cross-check against what the customer actually wrote in this message (rules are
     # deterministic; a disagreement means the model misread a day or slot word).
-    said_date = rules_slots.extract_date(ctx.now, ctx.customer_text, ctx.slot_cfg)
+    named = said_date(ctx)
     said_slot = rules_slots.extract_slot(ctx.customer_text)
-    if said_date is not None and said_date != d:
+    if named is not None and named != d:
+        offset_said = (named - rules_slots.today(ctx.now)).days
         return ToolOutcome({"ok": False, "problem": "day does not match the customer's words",
-                            "customer_day_offset": (said_date - rules_slots.today(ctx.now)).days})
+                            "customer_day_offset": offset_said,
+                            "next": f"Call stage_reattempt again with day_offset {offset_said}, what they asked for."})
     if said_slot is not None and said_slot != slot:
         return ToolOutcome({"ok": False, "problem": "slot does not match the customer's words",
-                            "customer_slot": said_slot})
+                            "customer_slot": said_slot,
+                            "next": f"Call stage_reattempt again with slot {said_slot}, what they asked for."})
 
     problem = rules_slots.check(ctx.now, d, slot, ctx.slot_cfg)
     if problem is None:
@@ -203,12 +229,15 @@ def stage_reattempt(ctx: ToolContext, args: dict[str, Any]) -> ToolOutcome:
     out: dict[str, Any] = {"ok": False, "problem": _PROBLEM_TEXT.get(problem, problem)}
     alt = rules_slots.nearest_valid(ctx.now + OFFER_MARGIN, d, slot, ctx.slot_cfg)
     if alt is not None:
-        out["suggest"] = _slot_ref(ctx.now, alt)
-        out["next"] = "Tell the customer briefly and offer the suggested slot; stage it only after they agree."
+        # Code offers the nearest bookable slot itself, as a read-back the customer must say yes to.
+        out["offered"] = _slot_ref(ctx.now, alt)
+        out["next"] = "The system offers this slot to the customer. Write nothing."
+        return ToolOutcome(out, Stage("reattempt", alt.date, alt.slot, offered_instead=True))
     else:
         last = rules_slots.last_window_day(ctx.now, ctx.slot_cfg)
         out["last_bookable_date"] = last.isoformat() if last else None
-        out["next"] = "Ask for a day within the bookable days; if they insist on later, call hand_to_desk(beyond_window)."
+        out["next"] = ("Tell them the last bookable day and ask for a day up to then. Only if they already "
+                       "insisted on a later day earlier in this chat, call hand_to_desk(beyond_window).")
     return ToolOutcome(out)
 
 
@@ -229,6 +258,12 @@ def hand_to_desk(ctx: ToolContext, args: dict[str, Any]) -> ToolOutcome:
     reason = args.get("reason")
     if reason not in DESK_REASONS:
         reason = "unclear"
+    if reason == "beyond_window" and ctx.earlier_customer_turns == 0:
+        # A first ask for a later day is not "insisting": offer the bookable days first (X06, 23 Dec).
+        last = rules_slots.last_window_day(ctx.now, ctx.slot_cfg)
+        return ToolOutcome({"ok": False, "problem": "too early to hand over: this is their first ask",
+                            "last_bookable_date": last.isoformat() if last else None,
+                            "next": "Tell them the last bookable day and ask for a day up to then."})
     return ToolOutcome({"ok": True, "next": "The system tells the customer the team will reply. Write nothing."},
                        Desk(str(reason)))
 

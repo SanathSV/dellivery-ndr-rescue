@@ -4,6 +4,8 @@ Every digit sequence becomes a typed placeholder:
 - [PHONE#]  10-digit numbers, with or without +91 / 91 / 0, spaces or a hyphen in the middle
 - [PIN#]    5-6 digit runs (a 5-digit run is a mistyped pincode, still a PIN)
 - [N#]      any other digit run (flat numbers, sector numbers, percentages ...)
+- [DATE#]   a calendar date written with digits ("24th dec", "25 tarikh"), only when
+            `today` is given. Code tells the model which day it is, in words (rules/dates.py).
 
 The mapping {placeholder: original text} is kept per conversation and numbering
 continues across turns; the same value always gets the same placeholder.
@@ -14,12 +16,15 @@ before digit masking.
 from __future__ import annotations
 
 import re
+from datetime import date
+
+from app.rules import dates as rules_dates
 
 # A phone number: optional country/trunk prefix, then 10 digits, optionally split 5+5.
 _PHONE = r"(?:\+91[\s-]?|91[\s-]?|0)?\d{5}[\s-]?\d{5}"
 # Existing placeholders are matched first and left alone, so mask() is idempotent.
-_SCAN = re.compile(rf"(?P<ph>\[(?:PHONE|PIN|N)\d+\])|(?<!\d)(?P<phone>{_PHONE})(?!\d)|(?P<digits>\d+)")
-PLACEHOLDER = re.compile(r"\[(PHONE|PIN|N)(\d+)\]")
+_SCAN = re.compile(rf"(?P<ph>\[(?:PHONE|PIN|N|DATE)\d+\])|(?<!\d)(?P<phone>{_PHONE})(?!\d)|(?P<digits>\d+)")
+PLACEHOLDER = re.compile(r"\[(PHONE|PIN|N|DATE)(\d+)\]")
 _ANY_DIGIT = re.compile(r"\d")
 
 
@@ -39,11 +44,27 @@ def _next_index(mapping: dict[str, str], kind: str) -> int:
     return max(used, default=0) + 1
 
 
-def mask(text: str, mapping: dict[str, str] | None = None) -> tuple[str, dict[str, str]]:
-    """Return (masked_text, updated_mapping). The input mapping is not modified."""
+def mask(text: str, mapping: dict[str, str] | None = None, today: date | None = None) -> tuple[str, dict[str, str]]:
+    """Return (masked_text, updated_mapping). The input mapping is not modified.
+
+    With `today`, dates written with digits become [DATE#] first (see rules/dates.py).
+    """
     out_map = dict(mapping or {})
     reverse = {(PLACEHOLDER.fullmatch(k).group(1), v): k for k, v in out_map.items()  # type: ignore[union-attr]
                if PLACEHOLDER.fullmatch(k)}
+
+    if today is not None:
+        parts, last = [], 0
+        for start, end, _ in rules_dates.find(text, today):
+            value = text[start:end]
+            key = reverse.get(("DATE", value))
+            if key is None:
+                key = f"[DATE{_next_index(out_map, 'DATE')}]"
+                out_map[key] = value
+                reverse[("DATE", value)] = key
+            parts += [text[last:start], key]
+            last = end
+        text = "".join(parts) + text[last:]
 
     def repl(m: re.Match[str]) -> str:
         if m.group("ph"):
@@ -95,3 +116,13 @@ def redact_known(text: str, known: dict[str, str | None]) -> str:
                 if len(part) >= 3:
                     text = re.sub(rf"(?<!\w){re.escape(part)}(?!\w)", label, text, flags=re.IGNORECASE)
     return text
+
+
+def resolve_dates(mapping: dict[str, str], today: date) -> dict[str, date]:
+    """{"[DATE1]": date(2026, 12, 24), ...} for the date placeholders in a mapping."""
+    out = {}
+    for key, value in mapping.items():
+        m = PLACEHOLDER.fullmatch(key)
+        if m and m.group(1) == "DATE" and (d := rules_dates.parse(value, today)) is not None:
+            out[key] = d
+    return out

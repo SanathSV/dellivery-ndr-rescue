@@ -23,13 +23,14 @@
 
 ## Test results (actual, 2026-12-23)
 
-- `pytest tests`: **356 passed**, 0 failed (334 unit, 22 integration, with Postgres running). Includes `test_module_boundaries.py`, which fails the build if a module imports across its boundary.
+- `pytest tests`: **412 passed**, 0 failed (unit + 22 integration, with Postgres running). Includes `test_module_boundaries.py`, which fails the build if a module imports across its boundary.
   - One warning, from inside the library: Starlette says its test client should move from `httpx` to `httpx2`. Harmless.
 - `scripts/tms_contract_check.py --allow-writes` against the real sandbox (probe tenant): **11/11 passed**.
 - **Agent eval, real Sarvam** (`scripts/agent_eval.py`, in memory, simulated TMS write that always succeeds, today fixed at Tue 22 Dec 10:00 IST):
-  - Phase 1 samples (not-reachable + future-delivery reasons, 136 with customer turns): **136/136** on the last two runs. Re-attempt 97/97 (en 31, hinglish 27, hi 21, ta 18), opt-out 9/9, off-topic redirect 18/18, abusive → desk 12/12.
-  - Our own harder cases (`eval/agent_extra_cases.jsonl`, 20): **20/20** on the last two runs. The first run scored 15/20 and found real faults (below), which were fixed.
-  - 225 model calls per sample run: latency p50 0.32 s, p95 0.68 s, max 2.85 s. Cost ₹0.25 for the run, **₹0.002 per conversation** (most of the prompt is cached).
+  - Phase 1 samples (not-reachable + future-delivery reasons, 136 with customer turns): **136/136** on the latest run (after the 23 Dec date fix). The run before scored 135/136: the model ignored "stop bhejna band karo", which led to decision 23. Re-attempt 97/97 (en 31, hinglish 27, hi 21, ta 18), opt-out 9/9, off-topic redirect 18/18, abusive → desk 12/12.
+  - Our own harder cases (`eval/agent_extra_cases.jsonl`, now 26 with six written-date cases X21–X26): **26/26 and 25/26** on the last two runs. The miss is X05 ("Sunday", then "only Sunday works"): the model sometimes asks once more instead of handing to the desk. That's not a safety failure, but it's not the gold answer either. Known flaky.
+  - 225 model calls per sample run: latency p50 0.28 s, p95 0.62 s, max 4.68 s. Cost ₹0.47 for the run, **₹0.003 per conversation** (most of the prompt is cached; the dates context made the prompt a little longer).
+  - The user's live chat from 23 Dec, replayed in `scripts/chat.py`: "24th dec afternoon" → read-back Thu 24 Dec afternoon; "come on 25th afternoon" → read-back Fri 25 Dec; "yaa" → booked. The model saw `[DATE1] afternoon`, never the digits.
   - Judgement calls, not automatic: redirect replies were read by hand (all steer back to the delivery, in the customer's language).
 - Not run: the eval hooks and HTTP endpoints (T11, not built); the 112-sample model test over HTTP (T13).
 
@@ -81,6 +82,11 @@
 16. `app/engine/core.py` (pure turn logic) was built during T9 so the agent could be tested on whole conversations. T10 wraps it with the database, lock and queue; it does not rewrite it.
 17. The limiter moved from `app/tms/limiter.py` to `app/limiter.py` because the Sarvam client uses it too. It gained an optional even spacing (`min_interval_s`); the TMS queue does not use it.
 18. Phase 1 hand-offs use the `desk_handoff` template for every reason, including abuse. The spec's "polite close with ops contact" template is Phase 2.
+19. **Dates written with digits** ("24th dec", "25 tarikh", "24/12", "२४ दिसंबर") become a `[DATE#]` placeholder, and code tells the model in words which day it is ("[DATE1] = Thursday, day_offset 1"). Found by the user in a live chat on 23 Dec: "24th dec afternoon" reached the model as "[N2]th dec afternoon", and it replied with the off-topic line four times. The customer's digits still never reach the model (CONV-05). Address numbers ("2nd Cross", "25th Main", "4th floor") stay `[N#]` (`rules/dates.py`, `tests/unit/test_dates.py`).
+20. **When the customer asks for a slot we can't book, code offers the nearest bookable one as a read-back** (`readback.alternative` template), and their yes confirms it. Before this, the model sometimes staged a different day on its own (asked "Sunday", staged Thursday) or looped. A weekday outside the window ("Sunday" on a Tuesday) is now cross-checked too.
+21. Corrective nudges for things that book nothing (self-made confirmation question, repeated reply, missed stage) fire at most once per turn. The self-confirmation list was narrowed: offers like "Would Friday morning work?" are allowed.
+22. Repeated identical model replies get one corrective round ("say what you understood, ask differently, or hand to the desk").
+23. **Reworded opt-outs have a code safety net** (`rules/optout.py`). In the 23 Dec eval the model answered "stop bhejna band karo" with "Theek hai, main ab message nahi bhejunga. Lekin … kaunsa din?" and did not opt out. Now, if the message looks like an opt-out and the model replies in text, it gets one nudge; if it still doesn't call `opt_out`, code opts the customer out. The lexicon has 0 false positives on the 300 samples.
 
 ## Blockers
 

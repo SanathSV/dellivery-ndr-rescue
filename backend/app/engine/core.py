@@ -105,7 +105,7 @@ class ConversationCore:
     # --- one customer message ------------------------------------------------------------------
 
     async def handle(self, ndr: NdrView, state: ConvState, text: str) -> TurnOutput:
-        masked, state.mask_map = mask(text, state.mask_map)
+        masked, state.mask_map = mask(text, state.mask_map, today=rules_slots.today(self.clock.now()))
         safe = redact_known(masked, {"[NAME]": ndr.customer_name})
         state.messages.append(Message("customer", text, safe))
 

@@ -73,6 +73,16 @@ TEMPLATES: dict[str, dict[str, str]] = {
             "இது சரியா? ஆம் அல்லது இல்லை என்று பதில் அனுப்புங்கள்."
         ),
     },
+    # The customer asked for a slot we can't book; code offers the nearest one and asks for a yes.
+    "readback.alternative": {
+        "en": "That slot isn't available. The nearest one is {slot_text}. Shall we deliver your {brand} order then? Reply yes or no.",
+        "hinglish": "Woh slot available nahi hai. Sabse nazdeeki slot {slot_text} hai. Kya aapka {brand} order tab deliver karein? Haan ya nahi likhein.",
+        "hi": "वह समय उपलब्ध नहीं है। सबसे नज़दीकी समय {slot_text} है। क्या आपका {brand} ऑर्डर तब डिलीवर करें? हाँ या नहीं लिखें।",
+        "ta": (
+            "அந்த நேரம் கிடைக்கவில்லை. அருகிலுள்ள நேரம் {slot_text}. அப்போது உங்கள் {brand} ஆர்டரை "
+            "டெலிவரி செய்யலாமா? ஆம் அல்லது இல்லை என்று பதில் அனுப்புங்கள்."
+        ),
+    },
     "booked": {
         "en": "Booked ✔ {slot_text}. Please keep ₹{amount} ready for cash on delivery. Thank you!",
         "hinglish": "Booked ✔ {slot_text}. Kripya ₹{amount} cash tayyar rakhein. Dhanyavaad!",

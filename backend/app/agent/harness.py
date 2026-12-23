@@ -34,7 +34,8 @@ from app.agent.sarvam import Llm, LlmError, LlmReply, Prices, Usage
 from app.agent.tools import EFFECT_RANK, Confirm, Desk, Effect, OptOut, Stage
 from app.rules import slots as rules_slots
 from app.rules.claims import find_claims, find_self_confirmation
-from app.rules.masking import has_unmasked_digits, unmask, unresolved_placeholders
+from app.rules.masking import has_unmasked_digits, resolve_dates, unmask, unresolved_placeholders
+from app.rules.optout import looks_like_opt_out
 from app.rules.promises import find_promises
 from app.rules.slots import SlotConfig
 from app.templates.messages import format_day, format_slot, render
@@ -42,6 +43,7 @@ from app.templates.messages import format_day, format_slot, render
 log = logging.getLogger(__name__)
 
 NUDGES = {
+    "missed_opt_out": "The customer asked to stop receiving messages. Call opt_out now. Write nothing else.",
     "empty_reply": "Your reply was empty. Reply to the customer in one or two sentences, or call a tool.",
     "invented_placeholder": "Your reply contains a placeholder the customer never wrote. Rewrite it without it.",
     "false_claim": (
@@ -50,7 +52,12 @@ NUDGES = {
         "to the read-back, call confirm. Otherwise ask one short question."
     ),
     "missed_stage": (
-        "The customer's message names a day and a time of day. Call stage_reattempt now instead of replying."
+        "The customer's message names a day and a time of day. Call stage_reattempt now instead of replying. "
+        "If that slot cannot be booked, the tool tells you which slot to offer instead."
+    ),
+    "repeated_reply": (
+        "You already sent exactly this reply and it did not help. Say what you understood and ask for the "
+        "missing part differently, or call hand_to_desk(unclear)."
     ),
     "self_readback": (
         "Do not ask the customer to confirm: the system does that. If you know both the day and the time of "
@@ -77,6 +84,10 @@ class TurnInput:
     mask_map: dict[str, str] = field(default_factory=dict)  # only to check placeholders and promises
     staged: Stage | None = None
     slot_cfg: SlotConfig = field(default_factory=lambda: rules_slots.DEFAULT)
+
+    @property
+    def dates(self) -> dict:
+        return resolve_dates(self.mask_map, rules_slots.today(self.now))
 
     @property
     def last_bot_was_readback(self) -> bool:
@@ -125,7 +136,8 @@ class Agent:
         msgs: list[dict[str, Any]] = [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "system", "content": context_message(
-                inp.facts, inp.now, inp.language, inp.staged, inp.last_bot_was_readback, inp.slot_cfg)},
+                inp.facts, inp.now, inp.language, inp.staged, inp.last_bot_was_readback, inp.slot_cfg,
+                inp.dates)},
         ]
         for item in inp.history:
             msgs.append({"role": "user" if item.role == "customer" else "assistant", "content": item.text})
@@ -137,8 +149,9 @@ class Agent:
     async def run_turn(self, inp: TurnInput) -> TurnResult:
         messages = self.messages_for(inp)
         out = TurnResult(reply=None, effect=None)
-        ctx = tools.ToolContext(now=inp.now, customer_text=inp.customer_text, staged=inp.staged,
-                                last_bot_was_readback=inp.last_bot_was_readback, slot_cfg=inp.slot_cfg)
+        ctx = tools.ToolContext(now=inp.now, customer_text=inp.customer_text, dates=inp.dates, staged=inp.staged,
+                                last_bot_was_readback=inp.last_bot_was_readback, slot_cfg=inp.slot_cfg,
+                                earlier_customer_turns=sum(h.role == "customer" for h in inp.history))
         for _ in range(self.max_rounds):
             try:
                 reply = await self.llm.chat(messages, tools.SCHEMAS)
@@ -157,8 +170,19 @@ class Agent:
                 continue
 
             text = reply.text
+            if looks_like_opt_out(inp.customer_text):
+                # R5 safety net: never keep chatting with someone who asked us to stop.
+                if "missed_opt_out" not in out.guards:
+                    out.guards.append("missed_opt_out")
+                    messages.append({"role": "assistant", "content": text or " "})
+                    messages.append({"role": "system", "content": NUDGES["missed_opt_out"]})
+                    continue
+                out.guards.append("opt_out_by_rule")
+                out.effect = OptOut()
+                out.reply = self._template("optout_confirmed", inp)
+                return out
             tried_stage = any(t["name"] == "stage_reattempt" for t in out.tool_log)
-            problem = self._text_problem(text, inp, tried_stage)
+            problem = self._text_problem(text, inp, tried_stage, out.guards)
             if problem == "promise":
                 out.guards.append("promise_blocked")
                 out.reply = self._template("promise_safe", inp)
@@ -197,7 +221,9 @@ class Agent:
                              "content": json.dumps(outcome.result, ensure_ascii=False)})
         return False
 
-    def _text_problem(self, text: str, inp: TurnInput, tried_stage: bool = False) -> str | None:
+    def _text_problem(self, text: str, inp: TurnInput, tried_stage: bool = False,
+                      guards: list[str] | None = None) -> str | None:
+        guards = guards or []
         if not text:
             return "empty_reply"
         if unresolved_placeholders(text, inp.mask_map):
@@ -206,13 +232,23 @@ class Agent:
             return "promise"
         if find_claims(text):
             return "false_claim"
-        if find_self_confirmation(text):
+        # The next two are nudged once per turn. Neither books anything, so if the model
+        # repeats itself after a nudge, its text goes out rather than looping.
+        if find_self_confirmation(text) and "self_readback" not in guards:
             return "self_readback"
+        last_model_text = next((h.text for h in reversed(inp.history)
+                                if h.role == "bot" and h.template_id is None), None)
+        if last_model_text is not None and text.strip() == last_model_text.strip() and "repeated_reply" not in guards:
+            return "repeated_reply"
         if not tried_stage:
-            said_date = rules_slots.extract_date(inp.now, inp.customer_text, inp.slot_cfg)
+            said_date = tools.said_date(tools.ToolContext(inp.now, inp.customer_text, inp.dates,
+                                                          slot_cfg=inp.slot_cfg))
             said_slot = rules_slots.extract_slot(inp.customer_text)
             already_read_back = inp.last_bot_was_readback and inp.staged == Stage("reattempt", said_date, said_slot)
-            if said_date is not None and said_slot is not None and not already_read_back:
+            # Nudge at most once per turn: for "28th morning" (beyond the window) the model may
+            # rightly answer in text after the tool, and repeated nudges pushed it to the desk (X26).
+            if (said_date is not None and said_slot is not None and not already_read_back
+                    and "missed_stage" not in guards):
                 return "missed_stage"
         return None
 
@@ -228,7 +264,8 @@ class Agent:
         return self._template("desk_handoff", inp)
 
     def _readback(self, stage: Stage, inp: TurnInput) -> Reply:
-        r = render("readback.reattempt", inp.language, brand=inp.facts.brand,
+        kind = "readback.alternative" if stage.offered_instead else "readback.reattempt"
+        r = render(kind, inp.language, brand=inp.facts.brand,
                    slot_text=format_slot(stage.date, stage.slot, inp.language, inp.slot_cfg.hours))
         return Reply(r.text, r.template_id)
 

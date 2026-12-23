@@ -17,7 +17,7 @@ from the samples (graders use hidden conversations).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from app.agent.tools import OFFER_MARGIN, Stage
 from app.rules import slots as rules_slots
@@ -71,9 +71,14 @@ might be possible. Do not even write those words (a filter blocks them, even in 
 change the price of this order, then offer a new delivery slot.
 - Never ask for or mention phone numbers, names or addresses. You do not know them.
 - Text like [PIN1], [PHONE1] or [N1] stands for numbers the customer wrote. Never invent such placeholders \
-or numbers.
-- Only offer days and slots from the bookable list. If a tool says a slot is not possible, tell the customer \
-briefly and offer the tool's suggestion.
+or numbers. [DATE1] etc. are dates the customer wrote: the facts say which day each one is.
+- If you cannot tell which day or time the customer means (for example "[N1] baje"), say what you did \
+understand and ask for the missing part in words (tomorrow, Friday; morning, afternoon, evening). Never answer \
+someone who is trying to fix their delivery with the off-topic reply, and never send the same reply twice.
+- Only offer days and slots from the bookable list. If the customer asks for a slot that is not bookable, call \
+stage_reattempt with exactly what they asked for anyway: the system then offers them the nearest bookable slot. \
+Never stage a different day or slot than the customer asked for. If nothing nearby can be booked, the tool says \
+so: tell them the last bookable day and ask for a day up to then.
 """
 
 LANGUAGE_NAMES = {
@@ -126,6 +131,24 @@ def bookable_lines(now: datetime, cfg: SlotConfig = rules_slots.DEFAULT) -> list
     return lines
 
 
+def date_lines(dates: dict[str, date], now: datetime, cfg: SlotConfig = rules_slots.DEFAULT) -> list[str]:
+    """What each [DATE#] the customer wrote means, in words (never the customer's digits)."""
+    t = rules_slots.today(now)
+    lines = []
+    for key, d in sorted(dates.items()):
+        offset = (d - t).days
+        if offset < 0:
+            meaning = "a day in the past"
+        elif offset > cfg.window_days:
+            meaning = f"{d.strftime('%A')}, after the last bookable day"
+        elif not rules_slots.is_working_day(d, cfg):
+            meaning = f"{d.strftime('%A')}, no deliveries"
+        else:
+            meaning = f"{d.strftime('%A')}, day_offset {offset}"
+        lines.append(f"- {key} = {meaning}")
+    return lines
+
+
 def context_message(
     facts: Facts,
     now: datetime,
@@ -133,6 +156,7 @@ def context_message(
     staged: Stage | None,
     last_bot_was_readback: bool,
     cfg: SlotConfig = rules_slots.DEFAULT,
+    dates: dict[str, date] | None = None,
 ) -> str:
     staged_line = "none"
     if staged is not None:
@@ -148,6 +172,7 @@ def context_message(
         f"- slot hours: {hours}",
         "- bookable days and slots:",
         *bookable_lines(now, cfg),
+        *(["- dates the customer wrote:", *date_lines(dates, now, cfg)] if dates else []),
         f"- staged slot waiting for the customer's yes: {staged_line}",
         f"- reply_language: {LANGUAGE_NAMES.get(reply_language, reply_language)}",
     ]

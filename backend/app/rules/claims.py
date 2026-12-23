@@ -64,20 +64,21 @@ def find_claims(text: str) -> list[str]:
 # The model asking the customer to confirm a slot itself. Only the code read-back may
 # do that (R7): a home-made "Should I go ahead?" makes the customer say yes twice
 # (seen in our extra cases on 23 Dec 2026 when the day and the slot came in separate messages).
+# Only read-back-like phrases. Asking "Would Friday morning work?" when offering an
+# alternative is fine and needed; an earlier, broader list ("is that ok", "shall i")
+# blocked those offers and looped (extra case X05, 23 Dec).
 _SELF_CONFIRM_LATIN = [
     r"\bjust to confirm\b",
     r"\bto confirm\b",
     r"\bshould i (?:go ahead|book|confirm|proceed|note|schedule|fix|lock)\b",
-    r"\bshall i\b",
-    r"\bis that (?:correct|right|ok|okay|fine)\b",
+    r"\bshall i (?:go ahead|book|confirm|proceed|note|schedule|fix|lock)\b",
     r"\b(?:can|could) you confirm\b",
     r"\bdo you confirm\b",
     r"\bconfirm (?:kar|karein|karo|kijiye|karenge)\b",
     r"\b(?:book|fix|note|schedule) kar (?:du|doon|dun|dein|de|loon|lu)\b",
-    r"\bsahi hai\s*\?",
 ]
 _SELF_CONFIRM_LATIN_RE = [re.compile(p, re.IGNORECASE) for p in _SELF_CONFIRM_LATIN]
-_SELF_CONFIRM_NATIVE = ["पुष्टि", "क्या यह सही", "सही है?", "कर दूँ", "कर दूं", "உறுதிப்படுத்த", "சரியா"]
+_SELF_CONFIRM_NATIVE = ["पुष्टि", "बुक कर दूँ", "बुक कर दूं", "உறுதிப்படுத்த"]
 
 
 def find_self_confirmation(text: str) -> list[str]:
