@@ -1,12 +1,14 @@
 """T9/T10: conversation core with a scripted fake model: STOP, PII, read-back, confirm, write result."""
 
 import json
+from datetime import date
 
 from app.agent.harness import Agent
+from app.agent.tools import Desk, Stage
 from app.clock import FixedClock
 from app.engine.core import ConversationCore, NdrView
 from tests.conftest import ist
-from tests.unit.test_agent_harness import FakeLlm, call, said
+from tests.fakes import FakeLlm, call, said
 
 NOW = ist(2026, 12, 22, 10, 0)  # Tuesday
 NDR = NdrView("NDR1", "CUSTOMER_NOT_REACHABLE", "Plum", "Face wash", 399, customer_name="Kavya Sharma",
@@ -95,3 +97,22 @@ async def test_other_reasons_get_one_polite_handoff_in_phase_1():
     assert out.sent[0].template_id.startswith("desk_handoff.") and state.status == "desk"
     assert (await core.handle(ndr, state, "hello?")).sent == []
     assert llm.requests == []
+
+
+async def test_after_booking_a_new_slot_goes_to_the_desk_and_the_same_slot_is_already_booked():
+    core, _ = core_with(said(None, call("stage_reattempt", day_offset=2, slot="morning")),
+                        said(None, call("stage_reattempt", day_offset=3, slot="evening")))
+    state, _ = core.start(NDR)
+    state.status, state.booked = "booked", Stage("reattempt", date(2026, 12, 24), "morning")
+    same = await core.handle(NDR, state, "day after tomorrow morning, right?")
+    assert same.sent[0].template_id == "already_booked.en" and same.effect is None and state.status == "booked"
+    change = await core.handle(NDR, state, "make it Friday evening")
+    assert change.effect == Desk("change_after_write") and state.status == "desk" and state.staged is None
+
+
+def test_failure_after_the_holding_message_adds_no_second_message():
+    core, _ = core_with()
+    state, _ = core.start(NDR)
+    state.status, state.pending_write = "confirming", Stage("reattempt", date(2026, 12, 24), "morning")
+    assert core.after_write(NDR, state, ok=False, desk_reason="tms_mismatch", holding_sent=True) == []
+    assert (state.status, state.desk_reason) == ("desk", "tms_mismatch")

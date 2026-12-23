@@ -23,6 +23,8 @@ ALLOWED: dict[str, set[str]] = {
     "app.limiter": set(),
     "app.tms.fake": {"app.clock"},
     "app.tms.queue": {"app.clock", "app.models", "app.tms.client", "app.limiter"},
+    "app.tms.registry": {"app.models", "app.tms.client"},
+    "app.tms.ndrs": {"app.models"},
     # agent: talks to Sarvam only. No TMS, no database (tools return effects instead).
     "app.agent": set(),
     "app.agent.sarvam": {"app.limiter"},
@@ -34,7 +36,19 @@ ALLOWED: dict[str, set[str]] = {
     "app.engine": set(),
     "app.engine.core": {"app.agent.harness", "app.agent.prompt", "app.agent.tools", "app.clock", "app.rules",
                         "app.templates"},
-    "app.main": {"app.config", "app.db"},
+    # engine: the core plus I/O (database, job queue). Never the TMS client or Sarvam directly.
+    "app.engine.events": {"app.models"},
+    "app.engine.engine": {"app.agent.harness", "app.agent.tools", "app.clock", "app.engine", "app.models",
+                          "app.rules", "app.tms.queue"},
+    # api: HTTP adapters only. They call the engine; they never decide anything themselves.
+    "app.api": set(),
+    "app.api.common": {"app.engine.engine", "app.models", "app.tms.client", "app.tms.ndrs", "app.tms.queue",
+                       "app.tms.registry"},
+    "app.api.eval": {"app.api.common", "app.tms.registry"},
+    "app.api.conversations": {"app.api.common"},
+    "app.api.test_mode": {"app.api.common", "app.clock", "app.tms.fake", "app.tms.ndrs"},
+    "app.main": {"app.agent.factory", "app.agent.harness", "app.api", "app.clock", "app.config", "app.db",
+                 "app.engine.engine", "app.tms.queue", "app.tms.registry"},
 }
 
 

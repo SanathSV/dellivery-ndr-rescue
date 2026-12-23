@@ -1,7 +1,7 @@
 # PROGRESS
 
 **Current phase:** Phase 1, "Re-attempt rescue, end to end" (`docs/plans/PHASE_01.md`)
-**Last updated:** 2026-12-23 (after T9)
+**Last updated:** 2026-12-23 (after T11)
 **Manual validation:** not yet done by the user.
 
 ## Status by task
@@ -17,13 +17,14 @@
 | T6 Fake TMS with fault injection | Done | `tests/unit/test_fake_tms.py` (20 tests), Appendix A semantics plus 500/timeout/lost/429/connect faults |
 | T7 TMS client | Done | `tests/unit/test_tms_client.py` (21 tests). **Live:** `scripts/tms_contract_check.py` passed 11/11 against the real sandbox (probe tenant) |
 | T8 Limiter and queue | Done | `tests/unit/test_limiter.py` (5): no rolling 60 s window ever exceeds 26 (fake clock). `tests/integration/test_queue.py` (19) against the fake TMS: lost reply → exactly 1 booking; 500,500,200 and 429→200 keep the same key; 422 never retried, then rewritten with the same key; a 200 showing the old booking → `tms_mismatch`; after 6 failed sends the GET check marks it done or `write_failed`; desk retry reuses the key; restart resends a `sending` job with the same key; **decision A**: an NDR's opt-out waits for its booking; P0 before P1; earliest date first; 409 not retried. Mutation check: forcing a new key per retry, or dropping the opt-out ordering, makes these tests fail |
-| T9 Sarvam agent | Done | `app/agent/`: `sarvam.py` (client, one retry, ₹ cost), `prompt.py` (cacheable system prompt + per-turn facts), `tools.py` (stage_reattempt, confirm, opt_out, hand_to_desk; pure, checked by `rules`), `harness.py` (≤4 rounds and the guards). Unit tests with recorded real responses and a scripted fake model. **Live agent eval with real Sarvam** (below): 136/136 Phase 1 samples, 20/20 of our own harder cases. Not done: the `costs` table row (the engine writes it in T10) |
-| T10 Engine | Partly done | `app/engine/core.py` built early so the agent could be tested end to end: STOP guard, masking + name redaction, language mirroring, read-back, confirm, `after_write` (booked / holding / no message after STOP). 8 unit tests. Still to do: load/save state in Postgres, per-conversation lock, wire confirm to the TMS queue and await it, events, `costs` rows, BAD_DATE → next working day |
-| T11–T15 | Not started | T15 needs AWS access |
+| T9 Sarvam agent | Done | `app/agent/`: `sarvam.py` (client, one retry, ₹ cost), `prompt.py` (cacheable system prompt + per-turn facts), `tools.py` (stage_reattempt, confirm, opt_out, hand_to_desk; pure, checked by `rules`), `harness.py` (≤4 rounds and the guards). Unit tests with recorded real responses and a scripted fake model. **Live agent eval with real Sarvam** (below): 136/136 Phase 1 samples, 26/26 and 25/26 of our own harder cases. The engine writes the `costs` row (T10) |
+| T10 Engine | Done | `app/engine/engine.py` + `events.py` around `core.py`: state, messages and the masked copy the model saw are saved in Postgres every step (migration `0003` adds `messages.safe_text`); per-conversation lock; send-time opt-out check; STOP / `opt_out` → `opt_outs` row + P0 job; confirm → P1 job, waits ≤ `turn_timeout_s` (60) with the lock released, then "Booked ✔" / BAD_DATE → next working day with the same key + "date moved" / failure → holding + desk item / still running → holding now, a background task settles it later (also after a restart, `Engine.recover`); final-outcome guard (same slot → "already booked", new slot → desk `change_after_write`); `costs` row per model turn; PII-free events. **20 integration tests** (`tests/integration/test_engine.py`, scripted fake model + fake TMS + Postgres), all passing. Mutation check: breaking each rule (lock, send-time check, BAD_DATE retry, final-outcome guard, waiting for the TMS, opt-out at start, pending write reload) makes a test fail. **Live:** one Hinglish conversation through the engine with real Sarvam + Postgres + fake TMS: "24th dec shaam ko aana" → read-back → "haan sahi hai" → "Booked ✔ Thu 24 Dec, shaam", one booking. Not yet wired into the app (`main.py`): T11 adds the endpoints that create the engine |
+| T11 HTTP endpoints | Done | `app/api/eval.py` (eval hooks, exact contract, behind `EVAL_HOOKS_ENABLED`), `app/api/conversations.py` (internal turn endpoint on our own key), `app/api/test_mode.py` (behind `TEST_MODE_ENABLED`: one in-memory fake TMS per conversation, "today" pinned, `tms-calls` listing). `app/tms/registry.py` stores each TMS key once (fingerprint) and gives each its own client, so a conversation's reads and writes always use the key it was started with; `app/tms/ndrs.py` stores the NDR read from the TMS. `main.py` starts registry → queue → engine and recovers in-flight jobs and writes at startup. **11 contract tests** (`tests/integration/test_api.py`, real app + Postgres + fake TMS + scripted model): exact JSON shapes, the eval loop ending in one booking on the judge's tenant, unknown AWB 404, rejected key 401, unknown conversation 404, invalid body 422 `{"error"}`, flags off 404, eval and internal conversations kept apart, internal endpoint on our key, test mode pins today and records calls, the judge key never appears in logs or responses. Mutation check: using our key for an eval conversation, ignoring the flag, dropping the source check, or not pinning today each makes a test fail. **Live:** the server started with the real `.env`; `/health` ok; the real sandbox answered a made-up key with 401 and an unknown AWB on our key with 404 (reads only, no writes) |
+| T12–T15 | Not started | T15 needs AWS access |
 
 ## Test results (actual, 2026-12-23)
 
-- `pytest tests`: **412 passed**, 0 failed (unit + 22 integration, with Postgres running). Includes `test_module_boundaries.py`, which fails the build if a module imports across its boundary.
+- `pytest tests`: **445 passed**, 0 failed (unit + 53 integration, with Postgres running). Includes `test_module_boundaries.py`, which fails the build if a module imports across its boundary.
   - One warning, from inside the library: Starlette says its test client should move from `httpx` to `httpx2`. Harmless.
 - `scripts/tms_contract_check.py --allow-writes` against the real sandbox (probe tenant): **11/11 passed**.
 - **Agent eval, real Sarvam** (`scripts/agent_eval.py`, in memory, simulated TMS write that always succeeds, today fixed at Tue 22 Dec 10:00 IST):
@@ -32,7 +33,7 @@
   - 225 model calls per sample run: latency p50 0.28 s, p95 0.62 s, max 4.68 s. Cost ₹0.47 for the run, **₹0.003 per conversation** (most of the prompt is cached; the dates context made the prompt a little longer).
   - The user's live chat from 23 Dec, replayed in `scripts/chat.py`: "24th dec afternoon" → read-back Thu 24 Dec afternoon; "come on 25th afternoon" → read-back Fri 25 Dec; "yaa" → booked. The model saw `[DATE1] afternoon`, never the digits.
   - Judgement calls, not automatic: redirect replies were read by hand (all steer back to the delivery, in the customer's language).
-- Not run: the eval hooks and HTTP endpoints (T11, not built); the 112-sample model test over HTTP (T13).
+- Not run yet: a full eval-hook conversation against the real sandbox (that is T14, the judge rehearsal); the 112-sample model test over HTTP (T13).
 
 ## New verified sandbox behaviour (added to spec Appendix A)
 
@@ -87,6 +88,15 @@
 21. Corrective nudges for things that book nothing (self-made confirmation question, repeated reply, missed stage) fire at most once per turn. The self-confirmation list was narrowed: offers like "Would Friday morning work?" are allowed.
 22. Repeated identical model replies get one corrective round ("say what you understood, ask differently, or hand to the desk").
 23. **Reworded opt-outs have a code safety net** (`rules/optout.py`). In the 23 Dec eval the model answered "stop bhejna band karo" with "Theek hai, main ab message nahi bhejunga. Lekin … kaunsa din?" and did not opt out. Now, if the message looks like an opt-out and the model replies in text, it gets one nudge; if it still doesn't call `opt_out`, code opts the customer out. The lexicon has 0 false positives on the 300 samples.
+24. **T10: the conversation lock is not held while waiting for the TMS.** A STOP sent during the write is handled at once; the queue still lands the confirmed booking first (decision A), and the engine then sends no "booked" message. The write is enqueued before the turn is saved: if saving fails, a repeated "yes" finds the same job (same idempotency key), so nothing is booked twice.
+25. **T10: if the write is still running at `turn_timeout_s`**, the customer gets the holding message and a background task tells them the result later ("Booked ✔"; on failure only a desk item, not a second holding message). The message is saved; it reaches the customer when the channel can push (Phase 4); over HTTP it is in the history.
+26. **T10: `messages.safe_text`** (migration `0003`) saves the masked copy of every message, so the history reloaded each turn is exactly what the model saw, and never the raw digits.
+27. **T10: a 409 `OPTED_OUT` from the TMS** (customer opted out elsewhere) marks the conversation opted out and records the phone in `opt_outs`; nothing more is sent.
+28. **T11: each adapter only serves its own conversations.** The eval message endpoint answers 404 for internal or test conversations; `/api/conversations/{id}/messages` serves internal and test ones. A judge can't drive a conversation that runs on our own key.
+29. **T11: TMS errors at conversation start:** key rejected → 401, AWB not found → 404, rate limited → 503 (and the key's limiter pauses), other TMS failures → 502, model not configured → 503. Invalid bodies → 422 `{"error": "invalid request: <fields>"}`.
+30. **T11: test mode gives every conversation its own fake TMS** (own key, own worker, "today" pinned). That keeps conversations with different "today"s apart and makes `tms-calls` exact. It adds `awb` to the start response (test mode only).
+31. **Known limitation:** two conversations started on the same AWB share one idempotency key, so the TMS books only once (correct), but the second conversation's yes is answered with the first booking, worded as "date moved" if the slots differ. Rare in practice; revisit if the judges start an AWB twice.
+
 
 ## Blockers
 
@@ -103,7 +113,11 @@
 - The contract check writes to 2 NDRs per run, so run it on a spare test tenant, not the dev tenant. Earlier runs used a probe tenant whose key lived in a temporary job folder that won't last; create a new one with `POST /v1/sandbox/tenants`.
 - Hindi and Tamil template wording still needs a native-speaker review.
 - Starting Docker Desktop also started the user's existing `astra-*` containers, because of their restart policies.
-- Next work: finish T10 (persist `ConvState`, lock, confirm → queue → `after_write`, events, costs), then T11 (eval and HTTP endpoints), then T13 over HTTP.
+- Next work: T12 (log masking), T13 (model test over HTTP, via test mode), T14 (judge rehearsal on the real sandbox via the eval hooks; use a spare tenant).
+- The user's `.env` has `EVAL_HOOKS_ENABLED=true` and `TEST_MODE_ENABLED=true`. Test mode must stay off on EC2.
+- Test-mode fake TMSs live in memory: after a restart, test conversations can't write any more (their key is skipped by `TmsRegistry.load`).
+- Engine API: `Engine.start_conversation(ndr_pk, source=..., is_eval=..., clock_override=...)` and `Engine.handle_message(conversation_id, text)` both return `Reply(conversation_id, messages: list[str])`. Desk items are, in Phase 1, `conversations.state = desk` + `desk_reason` + a `desk_item_created` event.
+- `tests/fakes.py` holds the scripted fake model used by unit and integration tests.
 - Try the agent: `python scripts/chat.py --lang hinglish --debug` (real Sarvam, simulated write). Prompt changes: run `python scripts/agent_eval.py` and `--extra` before and after; both cost well under ₹1.
 - Don't run two Sarvam scripts at once: each process has its own limiter, and they share one account limit.
 - Migration `0002` adds `jobs.depends_on`. Job statuses now include `verifying` (waiting for the GET check after retries run out).

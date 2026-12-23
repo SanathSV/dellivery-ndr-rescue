@@ -130,6 +130,8 @@ class ConversationCore:
                         state.mask_map, state.staged, self.slot_cfg)
         result = await self.agent.run_turn(inp)
         effect = result.effect
+        if state.status == "booked" and isinstance(effect, Stage):
+            return self._after_booking(ndr, state, effect, result)
         if isinstance(effect, Stage):
             state.staged = effect
         elif isinstance(effect, Confirm):
@@ -147,13 +149,22 @@ class ConversationCore:
 
     # --- after the TMS answered a confirmed write ----------------------------------------------
 
-    def after_write(self, ndr: NdrView, state: ConvState, ok: bool, landed: Stage | None = None) -> list[Message]:
-        """`landed` is the slot the TMS actually booked (differs after BAD_DATE -> next working day)."""
+    def after_write(self, ndr: NdrView, state: ConvState, ok: bool, landed: Stage | None = None,
+                    desk_reason: str = "write_failed", holding_sent: bool = False) -> list[Message]:
+        """`landed` is the slot the TMS actually booked (differs after BAD_DATE -> next working day).
+
+        `holding_sent`: the customer already got the holding message (the turn timed out
+        while the write was in flight), so a failure adds a desk item but no second message.
+        """
         wanted, state.pending_write = state.pending_write, None
         if state.status == "opted_out":
-            return []  # the booking went through, but no "booked" message after STOP (CONV-09)
+            if ok:
+                state.booked = landed or wanted  # recorded for the desk; no message after STOP (CONV-09)
+            return []
         if not ok or (landed or wanted) is None:
-            state.status, state.desk_reason = "desk", "write_failed"
+            state.status, state.desk_reason = "desk", desk_reason
+            if holding_sent:
+                return []
             r = render("holding", state.language)
             return [self._bot(state, ndr, r.text, r.template_id)]
         slot = landed or wanted
@@ -164,6 +175,24 @@ class ConversationCore:
             values["amount"] = format_amount(ndr.amount)
         r = render(kind, state.language, **values)
         return [self._bot(state, ndr, r.text, r.template_id)]
+
+    def holding(self, ndr: NdrView, state: ConvState) -> list[Message]:
+        """The write is still in flight when the turn runs out of time (CH-03)."""
+        if state.status == "opted_out":
+            return []
+        r = render("holding", state.language)
+        return [self._bot(state, ndr, r.text, r.template_id)]
+
+    def _after_booking(self, ndr: NdrView, state: ConvState, stage: Stage, result: TurnResult) -> TurnOutput:
+        """TMS-10 final-outcome guard: a booked conversation accepts no further bot writes."""
+        booked = state.booked
+        if booked is not None and (stage.date, stage.slot) == (booked.date, booked.slot):
+            r = render("already_booked", state.language,
+                       slot_text=format_slot(booked.date, booked.slot, state.language, self.slot_cfg.hours))
+            return TurnOutput([self._bot(state, ndr, r.text, r.template_id)], None, result)
+        state.status, state.desk_reason = "desk", "change_after_write"
+        r = render("desk_handoff", state.language)
+        return TurnOutput([self._bot(state, ndr, r.text, r.template_id)], Desk("change_after_write"), result)
 
     # --- helpers --------------------------------------------------------------------------------
 

@@ -7,7 +7,7 @@ An AI agent that reads failed cash-on-delivery attempts (NDRs) from the Delliver
 - Roadmap: [`docs/PHASES.md`](docs/PHASES.md) · current plan: [`docs/plans/PHASE_01.md`](docs/plans/PHASE_01.md)
 - Status and handover: [`PROGRESS.md`](PROGRESS.md)
 
-> **Status:** Phase 1 in progress. The foundations are built and tested: database, slot rules, masking, STOP, language, templates, TMS client, fake TMS, the rate-limited TMS job queue, and the Sarvam agent with its turn logic (`scripts/chat.py` to talk to it). Not built yet: saving conversations in the database, wiring confirmations to the TMS queue, and the eval hooks.
+> **Status:** Phase 1 in progress. Built and tested: database, slot rules, masking, STOP, language, templates, TMS client, fake TMS, the rate-limited TMS job queue, the Sarvam agent, the conversation engine (state in Postgres, confirmed bookings written through the queue) and the HTTP endpoints: eval hooks, internal turn endpoint, test mode. Next: log masking (T12), the model test over HTTP (T13), the judge rehearsal on the real sandbox (T14).
 
 ## Layout
 
@@ -77,6 +77,21 @@ Needs `SARVAM_API_KEY` in `.env`. The TMS write is simulated (always accepted). 
 ```
 
 Run one Sarvam script at a time: they share the account's 60 requests/min.
+
+## HTTP endpoints
+
+Start the server (above). Responses are `{"conversation_id", "messages": [{"text"}]}` to start and `{"messages": [{"text"}]}` per message; errors are `{"error": "..."}`.
+
+| Endpoint | When | Body |
+|---|---|---|
+| `POST /api/eval/conversations` | `EVAL_HOOKS_ENABLED=true` (else 404) | `{"awb", "tms_api_key"}`: reads the NDR with that key; every write of the conversation uses it |
+| `POST /api/eval/conversations/{id}/messages` | same | `{"text"}`: answers after the turn is acted on, including the TMS write (holding message after `TURN_TIMEOUT_S`, default 60) |
+| `POST /api/conversations` | always | `{"awb"}`: same, on our own key (`TMS_API_KEY`) |
+| `POST /api/conversations/{id}/messages` | always | `{"text"}`, for internal and test-mode conversations |
+| `POST /api/test/conversations` | `TEST_MODE_ENABLED=true` (else 404; never on EC2) | `{"case": {"reason_code", "language", "city", "brand", "today"}}`: a conversation on its own in-memory fake TMS, "today" pinned (default Tue 22 Dec 2026 10:00 IST) |
+| `GET /api/test/conversations/{id}/tms-calls` | same | the TMS calls the bot made in that conversation |
+
+Closed loop on the real sandbox: `POST {TMS}/v1/sandbox/ndr {"reason_code","language","customer_name"}` (courier) → `POST /api/eval/conversations` with the AWB and the tenant key (judge) → messages (customer) → `GET {TMS}/v1/shipments/{awb}` shows one `REATTEMPT_SCHEDULED`. Use a spare sandbox tenant, not the dev one.
 
 ## Environment variables
 

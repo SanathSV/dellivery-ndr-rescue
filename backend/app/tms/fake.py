@@ -73,6 +73,8 @@ class FakeTms:
     clock: Clock = field(default_factory=SystemClock)
     window_days: int = 3
     closed_weekdays: frozenset[int] = frozenset({6})
+    # Days the courier can't deliver that our rules don't know about (holidays): they surface as BAD_DATE.
+    closed_dates: set[date] = field(default_factory=set)
 
     def __post_init__(self) -> None:
         self.feed: list[dict[str, Any]] = []  # NDRs in insertion order
@@ -245,7 +247,7 @@ class FakeTms:
             d = date.fromisoformat(str(body.get("date")))
         except ValueError:
             d = None
-        if d is None or not (today <= d <= last) or d.weekday() in self.closed_weekdays:
+        if d is None or not (today <= d <= last) or d.weekday() in self.closed_weekdays or d in self.closed_dates:
             return _error(422, "BAD_DATE", f"date must be between {today.isoformat()} and {last.isoformat()}")
         s["status"] = "REATTEMPT_SCHEDULED"
         s["next_attempt"] = {"date": d.isoformat(), "slot": slot}

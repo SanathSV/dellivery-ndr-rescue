@@ -15,32 +15,12 @@ from app.agent.tools import Confirm, Desk, OptOut, Stage
 from app.rules.claims import find_claims
 from app.rules.masking import mask
 from tests.conftest import ist
+from tests.fakes import FakeLlm, call, said
 
 NOW = ist(2026, 12, 22, 10, 0)  # Tuesday
 FACTS = Facts("CUSTOMER_NOT_REACHABLE", "Plum", "Face wash", "399", 1)
 THU = date(2026, 12, 24)
 READBACK = HistoryItem("bot", "Just to confirm: ...", "readback.reattempt.en")
-
-
-def call(name: str, **args) -> ToolCall:
-    return ToolCall(f"call-{name}", name, args, json.dumps(args))
-
-
-def said(text: str | None = None, *calls: ToolCall) -> LlmReply:
-    return LlmReply(text, list(calls), "tool_calls" if calls else "stop", Usage(1000, 800, 50), 0.5, "fake")
-
-
-class FakeLlm:
-    def __init__(self, *replies):
-        self.replies = list(replies)
-        self.requests: list[list[dict]] = []
-
-    async def chat(self, messages, tools, tool_choice="auto"):
-        self.requests.append(json.loads(json.dumps(messages)))
-        r = self.replies.pop(0)
-        if isinstance(r, Exception):
-            raise r
-        return r
 
 
 def turn(text: str, lang: str = "en", history=(), staged=None, mapping=None) -> TurnInput:

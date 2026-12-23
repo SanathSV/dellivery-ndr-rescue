@@ -122,6 +122,9 @@ class Message(Base):
     direction: Mapped[str] = mapped_column(String(3), nullable=False)  # in | out
     sender: Mapped[str] = mapped_column(String(10), nullable=False)  # customer | bot | agent
     text: Mapped[str] = mapped_column(Text, nullable=False)
+    # What the model may see of this message: customer text masked ([PIN1], [DATE1] ...),
+    # the customer's name as [NAME]. Saved so a reloaded history is exactly what the model saw.
+    safe_text: Mapped[str | None] = mapped_column(Text)
     template_id: Mapped[str | None] = mapped_column(String(80))
     created_at: Mapped[datetime] = _now_col()
 

@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     sarvam_price_output_per_m: float = 25.0
     agent_max_rounds: int = 4
 
+    # CH-03 / CH-04: a turn answers within this many seconds, else with the holding message.
+    turn_timeout_s: float = 60.0
+
     eval_hooks_enabled: bool = False
     test_mode_enabled: bool = False
 
