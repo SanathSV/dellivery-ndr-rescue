@@ -41,7 +41,7 @@ from app.agent.tools import Confirm, Desk, OptOut, Stage
 from app.clock import Clock, FixedClock, SystemClock
 from app.engine import events
 from app.engine.core import ConversationCore, ConvState, Message, NdrView, TurnOutput
-from app.models import Conversation, Cost, Ndr
+from app.models import Conversation, Cost, Job, Ndr
 from app.models import Message as MessageRow
 from app.models import OptOut as OptOutRow
 from app.rules import language as rules_language
@@ -186,13 +186,26 @@ class Engine:
             ndr = await s.get(Ndr, ndr_pk)
             if ndr is None:
                 raise NdrNotFound(ndr_pk)
-            state, opener = self._core(clock).start(_view(ndr))
+            # One booking per shipment: an earlier conversation's re-attempt (done or in flight)
+            # is the booking; this conversation must not ask for a day again (TMS-10).
+            prior = await s.scalar(
+                select(Job).where(Job.ndr_pk == ndr.id, Job.kind == "write", Job.action == "reattempt",
+                                  Job.status.in_(("done", "queued", "sending", "verifying")))
+                .order_by(Job.id.desc()).limit(1))
+            prior_slot = _stage_of({"action": "reattempt", **(prior.payload or {})}) if prior else None
+            done = prior is not None and prior.status == "done"
+            state, opener = self._core(clock).start(_view(ndr), booked=prior_slot if done else None,
+                                                    writing=prior_slot if prior is not None and not done else None)
             opted = await _opted_out(s, ndr.phone)
             if opted:  # a phone that opted out is never messaged again, not even an opener (R5)
                 state.status, state.messages, opener = "opted_out", [], []
             cid = "c_" + uuid.uuid4().hex[:24]
             conv = Conversation(id=cid, ndr_pk=ndr.id, tms_key_id=ndr.tms_key_id, source=source, is_eval=is_eval,
                                 language=state.language, script="latin", clock_override=clock_override)
+            if prior is not None:
+                conv.booking = {"job_id": prior.id, "wanted": _stage_json(prior_slot),
+                                "landed": _stage_json(prior_slot) if done else None, "holding_sent": not done,
+                                "settled": "done" if done else None, "inherited": True}
             _save_state(conv, state, now)
             s.add(conv)
             await s.flush()
@@ -203,6 +216,8 @@ class Engine:
                 events.add(s, "desk_item_created", actor="engine", at=now, ndr_pk=ndr.id, conversation_id=cid,
                            data={"reason": state.desk_reason})
             await self._add_messages(s, conv, state.messages, now)
+        if prior is not None and not done and state.status == "confirming":
+            self._settle_in_background(cid, prior.id)  # tell this customer too when the write lands
         return Reply(cid, [m.text for m in opener])
 
     async def handle_message(self, conversation_id: str, text: str) -> Reply:
@@ -272,6 +287,9 @@ class Engine:
             payload = {"date": nxt.date.isoformat(), "slot": nxt.slot}
             await self.queue.rewrite(view.id, payload)
             async with self._sm() as s, s.begin():
+                conv = await s.get(Conversation, cid, with_for_update=True)
+                if conv is not None:
+                    conv.booking = {**(conv.booking or {}), "moved": True}  # the TMS moved it, not a change
                 events.add(s, "bad_date_moved", actor="engine", at=clock.now(), ndr_pk=loaded.ndr.id,
                            conversation_id=cid, data={"job_id": view.id, "rejected": {"date": p["date"],
                                                       "slot": p["slot"]}, "new": payload})
@@ -297,9 +315,10 @@ class Engine:
                 ev = ("write_pending", {"job_id": view.id, "job_status": view.status})
             elif view.status == "done":
                 landed = _stage_of({"action": "reattempt", **(view.payload or {})})
-                core.after_write(nv, state, ok=True, landed=landed)
+                core.after_write(nv, state, ok=True, landed=landed, moved_by_tms=bool(booking.get("moved")))
                 booking.update(settled="done", landed=_stage_json(landed))
-                ev = ("write_settled", {"job_id": view.id, "job_status": "done", "landed": _stage_json(landed)})
+                ev = ("write_settled", {"job_id": view.id, "job_status": "done", "landed": _stage_json(landed),
+                                        "desk_reason": state.desk_reason if state.status == "desk" else None})
             else:
                 res = view.result or {}
                 tms_opted_out = res.get("code") == "OPTED_OUT"
@@ -425,7 +444,7 @@ class Engine:
                    actor="agent")
             if extra_event is not None:
                 ev(*extra_event)
-                if state.status == "desk" and extra_event[1].get("error"):
+                if state.status == "desk" and (extra_event[1].get("error") or extra_event[1].get("desk_reason")):
                     ev("desk_item_created", {"reason": state.desk_reason, "job_id": extra_event[1].get("job_id")})
             if booking is not None:
                 conv.booking = booking

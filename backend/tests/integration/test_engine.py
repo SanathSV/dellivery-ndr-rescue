@@ -412,3 +412,70 @@ async def test_unknown_ids(make):
         await w.engine.start_conversation(999_999, source="eval")
     with pytest.raises(ConversationNotFound):
         await w.engine.handle_message("c_nope", "hi")
+
+
+# --- one booking per shipment, across conversations (bug found by the user, 23 Dec) ---------------
+# A second eval conversation on an already-booked AWB reused the idempotency key, so the TMS kept
+# the first booking (correct), but the bot told the customer "the courier couldn't take the earlier
+# date" (wrong). Now the booking belongs to the shipment, not to one conversation.
+
+
+async def test_new_conversation_on_a_booked_shipment_is_told_it_is_already_booked(make):
+    w = await make()
+    w.llm.add(STAGE_THU_MORNING, CONFIRM, said(None, call("stage_reattempt", day_offset=3, slot="evening")))
+    cid1, _ = await w.start(1)
+    await w.say(cid1, "day after tomorrow morning")
+    await w.say(cid1, "yes")
+
+    cid2, opener = await w.start(1)
+    assert len(opener) == 1 and "Thu 24 Dec" in opener[0]
+    assert await w.out_templates(cid2) == ["already_booked.en"] and (await w.conv(cid2)).state == "booked"
+    out = await w.say(cid2, "make it Friday evening")
+    assert len(out) == 1 and (await w.out_templates(cid2))[-1] == "desk_handoff.en"
+    conv2 = await w.conv(cid2)
+    assert (conv2.state, conv2.desk_reason) == ("desk", "change_after_write")
+    assert w.fake.bookings(NDRS[1]["awb"]) == 1 and len(await w.rows(Job)) == 1
+
+
+async def test_yes_in_an_older_conversation_never_claims_the_date_moved(make):
+    w = await make()
+    w.llm.add(STAGE_THU_MORNING, said(None, call("stage_reattempt", day_offset=3, slot="evening")),
+              CONFIRM, CONFIRM)
+    cid1, _ = await w.start(1)
+    cid2, _ = await w.start(1)  # both conversations open before anything is booked
+    await w.say(cid1, "day after tomorrow morning")
+    await w.say(cid2, "Friday evening")
+    assert "✔" in (await w.say(cid1, "yes"))[0]
+
+    out = await w.say(cid2, "yes")  # same idempotency key: the TMS keeps Thursday morning
+    templates = await w.out_templates(cid2)
+    assert len(out) == 1 and templates[-1] == "desk_handoff.en" and "date_moved.en" not in templates
+    conv2 = await w.conv(cid2)
+    assert (conv2.state, conv2.desk_reason) == ("desk", "change_after_write")
+    assert "desk_item_created" in await w.event_types(cid2)
+    assert w.fake.bookings(NDRS[1]["awb"]) == 1
+    assert w.fake.shipments[NDRS[1]["awb"]]["next_attempt"] == {"date": "2026-12-24", "slot": "morning"}
+
+
+async def test_conversation_started_while_the_write_is_in_flight_hears_the_result(make):
+    w = await make(autostart=False)
+    w.llm.add(STAGE_THU_MORNING, CONFIRM)
+    cid1, _ = await w.start(1)
+    await w.say(cid1, "day after tomorrow morning")
+    yes = asyncio.create_task(w.say(cid1, "yes"))
+
+    async def write_queued():
+        return any(j.action == "reattempt" for j in await w.rows(Job))
+    await until(write_queued)
+
+    cid2, opener = await w.start(1)
+    assert len(opener) == 1 and await w.out_templates(cid2) == ["holding.en"]
+    assert (await w.conv(cid2)).state == "writing"
+    w.queue.ensure_worker(w.key_id)
+    assert "✔" in (await asyncio.wait_for(yes, 10))[0]
+
+    async def told():
+        return (await w.conv(cid2)).state == "booked"
+    await until(told)
+    assert await w.out_templates(cid2) == ["holding.en", "booked.en"]  # one holding message, then the result
+    assert w.fake.bookings(NDRS[1]["awb"]) == 1

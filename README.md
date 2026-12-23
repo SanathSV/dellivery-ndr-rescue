@@ -91,7 +91,77 @@ Start the server (above). Responses are `{"conversation_id", "messages": [{"text
 | `POST /api/test/conversations` | `TEST_MODE_ENABLED=true` (else 404; never on EC2) | `{"case": {"reason_code", "language", "city", "brand", "today"}}`: a conversation on its own in-memory fake TMS, "today" pinned (default Tue 22 Dec 2026 10:00 IST) |
 | `GET /api/test/conversations/{id}/tms-calls` | same | the TMS calls the bot made in that conversation |
 
-Closed loop on the real sandbox: `POST {TMS}/v1/sandbox/ndr {"reason_code","language","customer_name"}` (courier) → `POST /api/eval/conversations` with the AWB and the tenant key (judge) → messages (customer) → `GET {TMS}/v1/shipments/{awb}` shows one `REATTEMPT_SCHEDULED`. Use a spare sandbox tenant, not the dev one.
+To try the whole loop by hand, see [Testing with Postman](#testing-with-postman).
+
+## Testing with Postman
+
+The full loop on the real TMS sandbox: you create an NDR (as the courier), start a conversation through our eval hook (as the judge), chat (as the customer), and check that the TMS has exactly one booking.
+
+**Before you start:** the server is running (`.venv/Scripts/python -m uvicorn app.main:app --port 8000` from `backend/`) and `.env` has `EVAL_HOOKS_ENABLED=true`. Restart the server after code changes.
+
+### Collection variables
+
+| Variable | Value |
+|---|---|
+| `tms` | `https://d2fx6o52qv8n2b.cloudfront.net` |
+| `tms_key` | a **spare** sandbox tenant key (request 0). Not the dev key in `.env`: every test write closes an NDR in that tenant |
+| `base` | `http://127.0.0.1:8000` |
+| `awb`, `cid` | filled in by the scripts below |
+
+Requests to `{{tms}}` need the header `Authorization: Bearer {{tms_key}}` (set it once on a "TMS" folder), except request 0, which creates the key. Requests to `{{base}}` need no auth. All bodies are raw JSON.
+
+### The happy path
+
+| # | You are | Request | Body | Expect |
+|---|---|---|---|---|
+| 0 | setup (once) | `POST {{tms}}/v1/sandbox/tenants` | `{"name": "postman-test"}` | an `api_key`: put it in `tms_key` |
+| 1 | courier | `POST {{tms}}/v1/sandbox/ndr` | `{"reason_code": "CUSTOMER_NOT_REACHABLE", "language": "hi", "customer_name": "Asha"}` | a new NDR with its `awb` |
+| 2 | anyone | `GET {{tms}}/v1/ndr?awb={{awb}}` | – | the NDR as the bot will read it (optional) |
+| 3 | judge | `POST {{base}}/api/eval/conversations` | `{"awb": "{{awb}}", "tms_api_key": "{{tms_key}}"}` | `{"conversation_id", "messages": [{"text": <opener>}]}` |
+| 4 | customer | `POST {{base}}/api/eval/conversations/{{cid}}/messages` | `{"text": "parso subah theek hai"}` | the read-back: "Confirm kar dein: … Sahi hai?" |
+| 5 | customer | same as 4 | `{"text": "haan"}` | "Booked ✔ …", returned only after the TMS confirmed the write |
+| 6 | checker | `GET {{tms}}/v1/shipments/{{awb}}` | – | `status: REATTEMPT_SCHEDULED`, your `next_attempt`, and **exactly one** `REATTEMPT_SCHEDULED` in `timeline` |
+
+- Step 1: `reason_code` is `CUSTOMER_NOT_REACHABLE` or `FUTURE_DELIVERY_REQUESTED` for Phase 1 (the others, `ADDRESS_ISSUE`, `CUSTOMER_REFUSED` and `COD_NOT_READY`, get a polite hand-off). `language` is `en`, `hi` or `ta`.
+- Step 4: any language and wording works ("tomorrow evening", "24th dec afternoon", "நாளை காலை"). Dates are real: today to 3 days ahead, never Sunday.
+
+Scripts (the "Scripts → Post-response" tab) that fill the variables:
+
+```js
+// request 1 (create NDR): save the AWB
+const j = pm.response.json();
+pm.collectionVariables.set("awb", j.awb || (j.data && j.data.awb));
+
+// request 3 (start conversation): save the conversation id
+pm.collectionVariables.set("cid", pm.response.json().conversation_id);
+```
+
+### Try to break it
+
+| Try | Expect |
+|---|---|
+| Send `haan` again after "Booked ✔" | no second booking: step 6 still shows one `REATTEMPT_SCHEDULED` |
+| Run step 3 again on the same `awb` | the opener says "already booked for …"; asking for another day → hand-off to the desk |
+| Send `STOP` at any point | one opt-out confirmation, then `{"messages": []}` for everything after; step 6 shows `opted_out: true` |
+| Ask for a closed day inside the window (Sunday, when it is within today + 3) | the bot offers the next bookable slot and asks for a yes |
+| Ask for a day beyond the window ("next Monday") | the bot names the last bookable day and asks again; insisting a second time → hand-off to the desk |
+| Step 1 with `"reason_code": "ADDRESS_ISSUE"` | start returns `"messages": []`; the first message gets the desk hand-off; nothing is written |
+| `awb` that doesn't exist | `404 {"error": "no NDR with this AWB for this TMS key"}` |
+| Wrong `tms_api_key` | `401 {"error": "the TMS rejected this API key"}` |
+| Unknown `cid` | `404 {"error": "unknown conversation"}` |
+| Missing field, e.g. no `tms_api_key` | `422 {"error": "invalid request: tms_api_key"}` |
+| `EVAL_HOOKS_ENABLED=false` and restart | `404` on every `/api/eval/...` path |
+
+### Other entry points
+
+- **Our own key** (the `TMS_API_KEY` dev tenant in `.env`): `POST {{base}}/api/conversations` with `{"awb": "..."}`, then `POST {{base}}/api/conversations/{{cid}}/messages` with `{"text": "..."}`. Same responses. Writes go to the dev tenant, so use it sparingly.
+- **Test mode, no real TMS** (`TEST_MODE_ENABLED=true`): `POST {{base}}/api/test/conversations` with `{"case": {"reason_code": "CUSTOMER_NOT_REACHABLE", "language": "hinglish", "today": "2026-12-26"}}` gives a conversation on an in-memory fake TMS with "today" fixed (any weekday you want to test). Chat with `POST {{base}}/api/conversations/{{cid}}/messages`, then `GET {{base}}/api/test/conversations/{{cid}}/tms-calls` lists every TMS call the bot made (path, idempotency key, body, status).
+
+### Good to know
+
+- A turn can take a few seconds (model + TMS). If the TMS write takes longer than 60 s, you get the holding message ("Confirming with the courier…") and the result is recorded later.
+- The sandbox allows 30 requests/min per key. The bot keeps itself to 26, so a burst of Postman calls on the same key can make it wait.
+- Phone numbers on sandbox NDRs repeat. After a `STOP`, a new NDR with the same phone gets no messages at all; that is the opt-out rule working, not a bug.
 
 ## Environment variables
 

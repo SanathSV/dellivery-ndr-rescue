@@ -90,13 +90,26 @@ class ConversationCore:
 
     # --- start ------------------------------------------------------------------------
 
-    def start(self, ndr: NdrView) -> tuple[ConvState, list[Message]]:
+    def start(self, ndr: NdrView, booked: Stage | None = None,
+              writing: Stage | None = None) -> tuple[ConvState, list[Message]]:
+        """`booked` / `writing`: the shipment already has a re-attempt from an earlier conversation,
+        done or still being written. The customer is told that instead of being asked for a day
+        (TMS-10: one booking per shipment; a change goes to the desk)."""
         lang, _ = rules_language.initial_language(ndr.preferred_language, ndr.city, self.hindi_opener_script)
         state = ConvState(language=lang)
         if ndr.reason_code not in PHASE_1_REASONS:
             # Phase 1: other reasons get a polite hand-off on the customer's first message.
             state.status, state.desk_reason = "handoff_pending", "reason_not_in_phase_1"
             return state, []
+        if booked is not None:
+            state.status, state.booked = "booked", booked
+            r = render("already_booked", lang,
+                       slot_text=format_slot(booked.date, booked.slot, lang, self.slot_cfg.hours))
+            return state, [self._bot(state, ndr, r.text, r.template_id)]
+        if writing is not None:
+            state.status, state.pending_write = "confirming", writing
+            r = render("holding", lang)
+            return state, [self._bot(state, ndr, r.text, r.template_id)]
         last = rules_slots.last_window_day(self.clock.now(), self.slot_cfg)
         r = render(f"opener.{ndr.reason_code}", lang, name=ndr.customer_name, brand=ndr.brand, item=ndr.item,
                    amount=format_amount(ndr.amount), last_day=format_day(last, lang) if last else "")
@@ -150,8 +163,16 @@ class ConversationCore:
     # --- after the TMS answered a confirmed write ----------------------------------------------
 
     def after_write(self, ndr: NdrView, state: ConvState, ok: bool, landed: Stage | None = None,
-                    desk_reason: str = "write_failed", holding_sent: bool = False) -> list[Message]:
-        """`landed` is the slot the TMS actually booked (differs after BAD_DATE -> next working day).
+                    desk_reason: str = "write_failed", holding_sent: bool = False,
+                    moved_by_tms: bool = False) -> list[Message]:
+        """`landed` is the slot the TMS actually booked.
+
+        It differs from the slot this conversation asked for in two cases:
+        - `moved_by_tms`: the TMS refused the date (BAD_DATE) and we booked the next working
+          day: tell them the date moved.
+        - otherwise the shipment was already booked by an earlier conversation (same
+          idempotency key, so the TMS kept the first booking): a change after a write goes
+          to the desk (TMS-10). Never claim the courier moved the date (bug found 23 Dec).
 
         `holding_sent`: the customer already got the holding message (the turn timed out
         while the write was in flight), so a failure adds a desk item but no second message.
@@ -168,8 +189,13 @@ class ConversationCore:
             r = render("holding", state.language)
             return [self._bot(state, ndr, r.text, r.template_id)]
         slot = landed or wanted
+        differs = landed is not None and wanted is not None and landed != wanted
+        if differs and not moved_by_tms:
+            state.status, state.booked, state.desk_reason = "desk", landed, "change_after_write"
+            r = render("desk_handoff", state.language)
+            return [self._bot(state, ndr, r.text, r.template_id)]
         state.status, state.booked = "booked", slot
-        kind = "date_moved" if landed is not None and wanted is not None and landed != wanted else "booked"
+        kind = "date_moved" if differs else "booked"
         values = {"slot_text": format_slot(slot.date, slot.slot, state.language, self.slot_cfg.hours)}
         if kind == "booked":
             values["amount"] = format_amount(ndr.amount)

@@ -2,7 +2,7 @@
 
 **Current phase:** Phase 1, "Re-attempt rescue, end to end" (`docs/plans/PHASE_01.md`)
 **Last updated:** 2026-12-23 (after T11)
-**Manual validation:** not yet done by the user.
+**Manual validation:** partly. On 23 Dec the user created a sandbox NDR, started a conversation through the backend and chatted with the bot, and reported that it works. Not yet confirmed: that the shipment timeline shows exactly one `REATTEMPT_SCHEDULED`.
 
 ## Status by task
 
@@ -24,7 +24,7 @@
 
 ## Test results (actual, 2026-12-23)
 
-- `pytest tests`: **445 passed**, 0 failed (unit + 53 integration, with Postgres running). Includes `test_module_boundaries.py`, which fails the build if a module imports across its boundary.
+- `pytest tests`: **449 passed**, 0 failed (unit + 56 integration, with Postgres running). Includes `test_module_boundaries.py`, which fails the build if a module imports across its boundary.
   - One warning, from inside the library: Starlette says its test client should move from `httpx` to `httpx2`. Harmless.
 - `scripts/tms_contract_check.py --allow-writes` against the real sandbox (probe tenant): **11/11 passed**.
 - **Agent eval, real Sarvam** (`scripts/agent_eval.py`, in memory, simulated TMS write that always succeeds, today fixed at Tue 22 Dec 10:00 IST):
@@ -95,7 +95,10 @@
 28. **T11: each adapter only serves its own conversations.** The eval message endpoint answers 404 for internal or test conversations; `/api/conversations/{id}/messages` serves internal and test ones. A judge can't drive a conversation that runs on our own key.
 29. **T11: TMS errors at conversation start:** key rejected → 401, AWB not found → 404, rate limited → 503 (and the key's limiter pauses), other TMS failures → 502, model not configured → 503. Invalid bodies → 422 `{"error": "invalid request: <fields>"}`.
 30. **T11: test mode gives every conversation its own fake TMS** (own key, own worker, "today" pinned). That keeps conversations with different "today"s apart and makes `tms-calls` exact. It adds `awb` to the start response (test mode only).
-31. **Known limitation:** two conversations started on the same AWB share one idempotency key, so the TMS books only once (correct), but the second conversation's yes is answered with the first booking, worded as "date moved" if the slots differ. Rare in practice; revisit if the judges start an AWB twice.
+31. **One booking per shipment, across conversations** (bug found by the user on 23 Dec). A second eval conversation on an AWB that was already booked (Fri 25 morning) staged Thu 24 evening, and the customer said yes. The idempotency key `{ndr_id}:reattempt` made the TMS keep the first booking (correct, no double booking), but the bot answered with the "date moved" template ("the courier couldn't take the earlier date"), which was false. Fixed:
+    - A new conversation on a shipment that already has a re-attempt opens with "already booked for <slot>", or with the holding message plus the result if that write is still in flight. It never asks for a day again; a request to change it goes to the desk (`change_after_write`, TMS-10).
+    - "Date moved" is only sent when the TMS refused the date (BAD_DATE) in this conversation. Any other difference between the slot asked for and the slot booked goes to the desk.
+    - 4 new tests (3 integration, 1 unit) reproduce it; removing the fix makes them fail.
 
 
 ## Blockers

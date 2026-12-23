@@ -116,3 +116,14 @@ def test_failure_after_the_holding_message_adds_no_second_message():
     state.status, state.pending_write = "confirming", Stage("reattempt", date(2026, 12, 24), "morning")
     assert core.after_write(NDR, state, ok=False, desk_reason="tms_mismatch", holding_sent=True) == []
     assert (state.status, state.desk_reason) == ("desk", "tms_mismatch")
+
+
+def test_a_different_landed_slot_is_a_date_move_only_when_the_tms_moved_it():
+    for moved, template, status in ((True, "date_moved.en", "booked"), (False, "desk_handoff.en", "desk")):
+        core, _ = core_with()
+        state, _ = core.start(NDR)
+        state.status, state.pending_write = "confirming", Stage("reattempt", date(2026, 12, 24), "morning")
+        sent = core.after_write(NDR, state, ok=True, landed=Stage("reattempt", date(2026, 12, 25), "morning"),
+                                moved_by_tms=moved)
+        assert sent[0].template_id == template and state.status == status
+        assert state.booked == Stage("reattempt", date(2026, 12, 25), "morning")
