@@ -119,7 +119,12 @@ Priority: **M** = must (mandatory or core), **G** = good to have, **B** = bonus.
 | P3 | verify-after-failure reads | — |
 | P4 | polling pages | — |
 
-- *Acceptance:* with mixed jobs queued, the execution order follows the lanes. A retry keeps its lane and waits for its `due_at`.
+Scheduling rules:
+- **Concurrency:** up to `max_inflight_per_key` (3) requests in flight per key, so slow responses don't waste budget.
+- **Per-NDR order:** at most **one in-flight job per NDR**, and dependent jobs wait for their parent. Jobs for different NDRs may finish in any order; only order within one shipment matters.
+- **No starvation:** a poll that hasn't run for `poll_starvation_s` (90) is promoted to P1 for one run.
+
+- *Acceptance:* with mixed jobs queued, the execution order follows the lanes. A retry keeps its lane and waits for its `due_at`. No two jobs for the same NDR are ever in flight together.
 
 **TMS-03 Rate limiter (M).** A sliding 60 s window per key, capped at `tms_rate_per_min` (26). Polling may only send while the window count is at or below the cap minus `poll_reserve` (5). Each key has its own budget, so our flow test never slows a grader's key.
 - *Acceptance:* under load, no 60 s window exceeds 26 calls per key (unit test with a fake clock).
@@ -498,6 +503,7 @@ It can use multiple tenant keys in parallel.
 | Setting | Default | Used by |
 |---|---|---|
 | tms_rate_per_min / poll_reserve | 26 / 5 | TMS-03 |
+| max_inflight_per_key / poll_starvation_s | 3 / 90 | TMS-02 |
 | slow_rate_per_min / slow_mode_min | 20 / 3 | TMS-04 |
 | retry_max / backoff_base_s / backoff_cap_s / http_timeout_s | 5 / 2 / 60 / 10 | TMS-05 |
 | poll_interval_s | 60 | INT-02 |
