@@ -167,4 +167,7 @@ pm.collectionVariables.set("cid", pm.response.json().conversation_id);
 
 ## Environment variables
 
-See [`.env.example`](.env.example). `.env` is git-ignored and must never be committed.
+Two files, both git-ignored and never committed:
+
+- `.env`: development, on your laptop. Template: [`.env.example`](.env.example).
+- `.env.prod`: production, on the EC2 server (`~/ndr-rescue/.env.prod`), with a copy on the laptop of whoever set it up. Template: [`.env.prod.example`](.env.prod.example). Docker reads it when the containers start; it is never built into the image. See [docs/DEPLOY.md](docs/DEPLOY.md).

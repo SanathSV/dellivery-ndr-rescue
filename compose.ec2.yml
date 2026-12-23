@@ -1,6 +1,7 @@
 # EC2 stack (T15): Caddy (HTTPS, the only public ports) -> app -> Postgres (internal only).
-# From the repo root on the server:   docker compose -f compose.ec2.yml up -d --build
-# Values come from .env next to this file (see docs/DEPLOY.md). Local development uses docker-compose.yml.
+# From ~/ndr-rescue on the server:   docker compose -f compose.ec2.yml --env-file .env.prod up -d --build
+# Settings and secrets come from .env.prod next to this file, at run time; they are never built into
+# the image (see docs/DEPLOY.md). Local development uses docker-compose.yml and .env.
 name: ndr-rescue-ec2
 
 x-logs: &logs
@@ -13,7 +14,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ndr
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.prod}
       POSTGRES_DB: ndr
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -28,10 +29,10 @@ services:
   app:
     build: ./backend
     restart: unless-stopped
-    env_file: .env
+    env_file: .env.prod
     environment:
       DATABASE_URL: postgresql+asyncpg://ndr:${POSTGRES_PASSWORD}@postgres:5432/ndr
-      TEST_MODE_ENABLED: "false"   # never on EC2, whatever .env says
+      TEST_MODE_ENABLED: "false"   # never on EC2, whatever .env.prod says
     depends_on:
       postgres:
         condition: service_healthy
@@ -50,7 +51,7 @@ services:
       - "80:80"
       - "443:443"
     environment:
-      DOMAIN: ${DOMAIN:?set DOMAIN in .env, e.g. 18-61-159-60.sslip.io}
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env.prod, e.g. 40-192-20-69.sslip.io}
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data        # certificates survive restarts

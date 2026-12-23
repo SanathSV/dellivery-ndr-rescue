@@ -4,7 +4,7 @@
 #   bash deploy/deploy.sh            # server = the "ndr-ec2" alias in ~/.ssh/config
 #   bash deploy/deploy.sh other-host
 #
-# Works in Git Bash (Windows), macOS and Linux. Secrets are never sent: the server keeps its own .env.
+# Works in Git Bash (Windows), macOS and Linux. Secrets are never sent: the server keeps its own .env.prod.
 # See docs/DEPLOY.md.
 set -euo pipefail
 
@@ -35,16 +35,20 @@ main() {
 set -euo pipefail
 VERSION="$1"
 cd ~/ndr-rescue
-[ -f .env ] || { echo "~/ndr-rescue/.env is missing: see 'First-time setup' in docs/DEPLOY.md"; exit 1; }
-dc() { docker compose -f compose.ec2.yml "$@"; }
+# The server's settings file was called .env before 24 Dec; it is .env.prod now (dev and prod kept apart).
+if [ ! -f .env.prod ] && [ -f .env ]; then mv .env .env.prod && echo "    renamed .env to .env.prod"; fi
+[ -f .env.prod ] || { echo "~/ndr-rescue/.env.prod is missing: see 'First-time setup' in docs/DEPLOY.md"; exit 1; }
+dc() { docker compose -f compose.ec2.yml --env-file .env.prod "$@"; }
+grep -q "alias dc=" ~/.bashrc || echo "alias dc='docker compose -f ~/ndr-rescue/compose.ec2.yml --env-file ~/ndr-rescue/.env.prod'" >> ~/.bashrc
 
-if [ -f compose.ec2.yml ] && [ -n "$(dc ps -q postgres 2>/dev/null)" ]; then
+PG=ndr-rescue-ec2-postgres-1                  # backed up straight from the container, whatever the old code was
+if [ -n "$(docker ps -q -f "name=^${PG}\$")" ]; then
   mkdir -p ~/backups
-  dc exec -T postgres pg_dump -U ndr ndr </dev/null | gzip > ~/backups/ndr-$(date -u +%Y%m%d-%H%M%S)-before-$VERSION.sql.gz
+  docker exec "$PG" pg_dump -U ndr ndr </dev/null | gzip > ~/backups/ndr-$(date -u +%Y%m%d-%H%M%S)-before-$VERSION.sql.gz
   echo "    database backed up in ~/backups"
 fi
 
-rm -rf backend deploy compose.ec2.yml          # old code only; .env and the database stay
+rm -rf backend deploy compose.ec2.yml          # old code only; .env.prod and the database stay
 tar -xzf ~/ndr-$VERSION.tgz
 echo "$VERSION" > DEPLOYED
 dc up -d --build --remove-orphans
@@ -75,7 +79,7 @@ if [ "$LIVE" != "$VERSION" ]; then
   exit 1
 fi
 
-DOMAIN="$(ssh "$HOST" "grep '^DOMAIN=' ~/ndr-rescue/.env | cut -d= -f2")"
+DOMAIN="$(ssh "$HOST" "grep '^DOMAIN=' ~/ndr-rescue/.env.prod | cut -d= -f2")"
 echo "==> Checking https://$DOMAIN/health from here"
 for _ in $(seq 1 24); do
   if out="$(curl -fsS -m 10 "https://$DOMAIN/health" 2>/dev/null)"; then
