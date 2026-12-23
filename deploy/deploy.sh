@@ -57,9 +57,10 @@ dc ps
 if [ "$status" != healthy ]; then
   echo "The app is not healthy. Last log lines:"; dc logs --tail 40 app; exit 1
 fi
-ls -1t ~/ndr-*.tgz | tail -n +6 | xargs -r rm -f                 # keep the last 5 packages
-ls -1t ~/backups/*.sql.gz 2>/dev/null | tail -n +11 | xargs -r rm -f   # and the last 10 backups
-docker image prune -f >/dev/null                                 # old images fill the disk
+# Housekeeping; never fails the deploy.
+ls -1t ~/ndr-*.tgz 2>/dev/null | tail -n +6 | xargs -r rm -f || true            # keep the last 5 packages
+ls -1t ~/backups/*.sql.gz 2>/dev/null | tail -n +11 | xargs -r rm -f || true    # and the last 10 backups
+docker image prune -f >/dev/null || true                                        # old images fill the disk
 REMOTE
 
 DOMAIN="$(ssh "$HOST" "grep '^DOMAIN=' ~/ndr-rescue/.env | cut -d= -f2")"
