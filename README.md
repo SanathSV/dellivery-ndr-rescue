@@ -132,7 +132,7 @@ Scripts (the "Scripts → Post-response" tab) that fill the variables:
 ```js
 // request 1 (create NDR): save the AWB
 const j = pm.response.json();
-pm.collectionVariables.set("awb", j.awb || (j.data && j.data.awb));
+pm.collectionVariables.set("awb", j.awb);   // the sandbox returns the new NDR with "awb" at the top level
 
 // request 3 (start conversation): save the conversation id
 pm.collectionVariables.set("cid", pm.response.json().conversation_id);

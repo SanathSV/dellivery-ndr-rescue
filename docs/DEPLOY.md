@@ -84,6 +84,7 @@ Log in with `ssh ndr-ec2`, then `cd ~/ndr-rescue`. `dc` below means `docker comp
 | Script says the app is not healthy | It prints the app's last log lines; the error is usually at the end |
 | `/health` doesn't answer over HTTPS | `dc logs --tail 50 caddy` on the server. Ports 80 and 443 must be open to Anywhere in the security group |
 | Conversation endpoints answer 503 | `SARVAM_API_KEY` is missing in the server's `.env` |
+| Logs full of 404s for `/.env`, `/config.json`, `/README.md` | Normal: bots scan every public IP within minutes. Those paths don't exist on our server |
 
 ## 5. First-time setup of a new server (already done on 23 Dec; only for a brand-new server)
 
