@@ -28,7 +28,10 @@ echo "==> Copying it to $HOST"
 scp -q "$TMP/ndr.tgz" "$HOST:ndr-$VERSION.tgz"
 
 echo "==> Installing and restarting on $HOST (the first build takes a few minutes)"
+# The remote script arrives on stdin. It is wrapped in main() so bash reads all of it before running
+# anything: a command that reads stdin (docker exec) can't swallow the rest of the script.
 ssh "$HOST" bash -s -- "$VERSION" <<'REMOTE'
+main() {
 set -euo pipefail
 VERSION="$1"
 cd ~/ndr-rescue
@@ -37,7 +40,7 @@ dc() { docker compose -f compose.ec2.yml "$@"; }
 
 if [ -f compose.ec2.yml ] && [ -n "$(dc ps -q postgres 2>/dev/null)" ]; then
   mkdir -p ~/backups
-  dc exec -T postgres pg_dump -U ndr ndr | gzip > ~/backups/ndr-$(date -u +%Y%m%d-%H%M%S)-before-$VERSION.sql.gz
+  dc exec -T postgres pg_dump -U ndr ndr </dev/null | gzip > ~/backups/ndr-$(date -u +%Y%m%d-%H%M%S)-before-$VERSION.sql.gz
   echo "    database backed up in ~/backups"
 fi
 
@@ -61,7 +64,16 @@ fi
 ls -1t ~/ndr-*.tgz 2>/dev/null | tail -n +6 | xargs -r rm -f || true            # keep the last 5 packages
 ls -1t ~/backups/*.sql.gz 2>/dev/null | tail -n +11 | xargs -r rm -f || true    # and the last 10 backups
 docker image prune -f >/dev/null || true                                        # old images fill the disk
+echo "    installed $VERSION"
+}
+main "$@"
 REMOTE
+
+LIVE="$(ssh "$HOST" cat ~/ndr-rescue/DEPLOYED)"
+if [ "$LIVE" != "$VERSION" ]; then
+  echo "The server reports version '$LIVE', not $VERSION: the install did not finish. Nothing else was changed."
+  exit 1
+fi
 
 DOMAIN="$(ssh "$HOST" "grep '^DOMAIN=' ~/ndr-rescue/.env | cut -d= -f2")"
 echo "==> Checking https://$DOMAIN/health from here"
