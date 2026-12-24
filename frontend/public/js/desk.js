@@ -205,7 +205,20 @@
 
   // --- one conversation -----------------------------------------------------------------------
 
+  function setPane(name) {
+    $("view-inbox").dataset.pane = name;
+    document.querySelectorAll(".pane-nav button").forEach((button) => {
+      button.setAttribute("aria-pressed", String(button.dataset.pane === name));
+    });
+  }
+
+  document.querySelector(".pane-nav").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-pane]");
+    if (button) setPane(button.dataset.pane);
+  });
+
   function open(id) {
+    setPane("thread");
     if (id !== selected) { detail = null; }
     selected = id;
     document.querySelectorAll(".item").forEach((n) => n.classList.remove("selected"));

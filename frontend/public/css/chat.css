@@ -110,3 +110,26 @@ input:focus { border-color: var(--accent); background: #fff; box-shadow: 0 0 0 3
   color: #fff; background: var(--accent); cursor: pointer; transition: transform .1s; }
 .send:active { transform: scale(.94); }
 .send:disabled { opacity: .5; }
+
+/* Shipment label and messenger surfaces */
+:root { --bar: #194835; --bar-2: #265a42; --accent: #26734e; --bg: #eef0e5; --out: #dbf3b7; --radius: 17px; }
+body { background: #dfe6da; }
+.phone { height: 100dvh; }
+.bar { padding-inline: 20px; min-height: 70px; background: var(--bar); }
+.avatar { color: #204534; background: #dbf58c; border: none; border-radius: 14px 14px 14px 4px; font-style: italic; }
+.entry, .messages { background: radial-gradient(#cad3c4 1px, transparent 1px) 0 0 / 17px 17px, var(--bg); }
+.entry { align-items: safe center; }
+.card { position: relative; overflow: hidden; max-width: 425px; padding: clamp(20px,5vw,36px); border: 1px solid #ced7c8; box-shadow: 0 12px 32px #19342512; }
+.label-bars { width: 58px; height: 20px; background: repeating-linear-gradient(90deg,#30523d 0 2px,transparent 2px 5px,#30523d 5px 6px,transparent 6px 8px); margin-bottom: 20px; }
+.card h1 { color: #194835; font: 500 clamp(32px,6vw,43px)/1.05 Georgia,serif; letter-spacing: -.055em; margin-bottom: 10px; }
+.lead { line-height: 1.55; }
+.primary { border-radius: 24px; }
+.fine { border-top: 1px dashed #bdcabb; padding-top: 15px; }
+.messages { padding: 16px clamp(12px,3vw,26px); }
+.bubble { padding: 9px 13px; line-height: 1.45; }
+.daychip { border-radius: 20px; }
+.composer { background: #f8faf4; border-top: 1px solid #d7dfd0; }
+.composer textarea { min-width: 0; border: 1px solid #c7d4c3; }
+.composer textarea:focus-visible, button:focus-visible { outline: 2px solid #338665; outline-offset: 1px; }
+@media(min-width:600px) { .phone { max-width: 680px; margin: 16px auto 0; height: calc(100dvh - 32px); border-radius: 22px; } }
+@media(prefers-reduced-motion:reduce) { .bubble, .typing-bubble i { animation: none; } }

@@ -1,0 +1,31 @@
+﻿@media (prefers-reduced-motion: no-preference) {
+  .art .parcel {
+    animation: shipment-lift 6s ease-in-out infinite;
+  }
+
+  .parcel .barcode {
+    position: relative;
+    overflow: hidden;
+  }
+
+  .parcel .barcode::after {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 14%;
+    background: linear-gradient(90deg, transparent, #dafa82 80%, #fffde0);
+    animation: shipment-scan 6s linear infinite;
+  }
+}
+
+@keyframes shipment-scan {
+  0%, 8% { transform: translateX(-110%); }
+  27%, 100% { transform: translateX(750%); }
+}
+
+@keyframes shipment-lift {
+  0%, 24%, 64%, 100% { translate: 0 0; rotate: 0deg; }
+  31% { translate: -0.6cqw 0.5cqw; rotate: -1deg; }
+  43% { translate: 1.4cqw -2.8cqw; rotate: 3deg; }
+  55% { translate: 0.2cqw 0.35cqw; rotate: -0.6deg; }
+}

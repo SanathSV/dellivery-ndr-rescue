@@ -3,9 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0b5e55">
+  <meta name="theme-color" content="#194835">
+  <link rel="icon" type="image/svg+xml" href="/delivery-icon.svg">
   <title>Dellivery · your delivery</title>
   <link rel="stylesheet" href="/css/chat.css">
+  <link rel="stylesheet" href="/css/brand-motion.css">
 </head>
 <body>
   <div class="phone">
@@ -15,14 +17,14 @@
         <div class="name" id="title">Dellivery</div>
         <div class="status" id="status">delivery help</div>
       </div>
-      <button class="icon" id="leave" type="button" title="Close this chat" hidden>✕</button>
+      <button class="icon" id="leave" type="button" aria-label="Close this chat" title="Close this chat" hidden>✕</button>
     </header>
 
     <main id="entry" class="entry">
       <div class="card">
-        <div class="badge" aria-hidden="true">📦</div>
-        <h1>Your delivery</h1>
-        <p class="lead">We missed you. Chat with us to pick a new delivery day, fix the address or change how you pay.</p>
+        <div class="label-bars" aria-hidden="true"></div>
+        <h1>Find your delivery.</h1>
+        <p class="lead">Enter your shipment details to chat with the delivery team.</p>
         <form id="start-form" autocomplete="off" novalidate>
           <label for="awb">Tracking number (AWB)</label>
           <input id="awb" name="awb" inputmode="text" autocapitalize="characters" spellcheck="false"
@@ -54,3 +56,4 @@
   <script src="/js/chat.js"></script>
 </body>
 </html>
+

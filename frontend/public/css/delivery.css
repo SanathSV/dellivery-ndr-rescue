@@ -1,0 +1,29 @@
+﻿* { box-sizing: border-box; }
+.landing {
+  margin: 0; min-height: 100vh; color: #163c32; background: #f7f6ee;
+  font: 16px/1.5 "Segoe UI", sans-serif;
+}
+.mast, .spread { width: min(1140px, 90%); margin: auto; }
+.mast { display: flex; align-items: center; justify-content: space-between; padding: 24px 0; border-bottom: 1px solid #bdc8ba; }
+.mast strong { display: flex; align-items: center; gap: 10px; font-size: 23px; letter-spacing: -.06em; }
+.mast i, .avatar, .logo { background: #dafa82; color: #194230; }
+.mast i { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 12px 12px 12px 3px; }
+.mast a { color: inherit; text-decoration: none; font-weight: 600; border-bottom: 1px solid; }
+.spread { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: 6%; padding: clamp(40px,8vh,90px) 0; }
+.intro h1 { font: 500 clamp(3.6rem,7.6vw,7.4rem)/.96 Georgia,serif; margin: 0; letter-spacing: -.065em; }
+.intro h1 span { color: #43784e; }
+.intro p { max-width: 39ch; color: #4b6156; margin: 26px 0 30px; font-size: 18px; }
+.launch { display: inline-flex; gap: 22px; align-items: center; padding: 14px 22px; background: #174b37; color: white; text-decoration: none; border-radius: 30px; font-weight: 650; }
+.launch:hover { background: #256347; }
+.art { container-type: inline-size; aspect-ratio: 1.06; position: relative; display: grid; place-items: center; isolation: isolate; overflow: hidden; border-radius: 28px; background: repeating-radial-gradient(ellipse at 88% 90%,transparent 0 28px,#395f49 29px 30px,transparent 31px 52px),#204735; }
+.parcel { width: 62%; aspect-ratio: 1.35; position: relative; transform: rotate(-11deg) skewY(-4deg); background: linear-gradient(140deg,#e9bc7b,#cfa16b); box-shadow: 1px 2px #977045,2px 4px #977045,3px 6px #977045,4px 8px #977045,5px 10px #977045,12px 28px 26px #102a2377; }
+.tape { position: absolute; inset: 0 17% 0 auto; width: 15%; background: repeating-linear-gradient(135deg,#e1ee85 0 10px,#c7d67f 10px 12px); }
+.sticker { position: absolute; left: 8%; top: 13%; width: 49%; padding: 4%; border-radius: 3px; background: #fffcec; color: #233d30; font: bold 4.3cqw/1.2 "Segoe UI",sans-serif; letter-spacing: -.08em; }
+.barcode { height: 5cqw; margin-top: 12%; background: repeating-linear-gradient(90deg,#26392b 0 2px,transparent 2px 4px,#26392b 4px 5px,transparent 5px 8px); }
+.arrows { position: absolute; bottom: 6%; left: 8%; font: bold 5cqw/1 monospace; }
+:focus-visible { outline: 3px solid #268369; outline-offset: 3px; }
+@media(max-width:720px) {
+  .spread { grid-template-columns: 1fr; gap: 32px; }
+  .art { aspect-ratio: 1.8; }
+  .parcel { width: 48%; }
+}

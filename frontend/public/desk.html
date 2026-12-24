@@ -4,15 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
+  <link rel="icon" type="image/svg+xml" href="/delivery-icon.svg">
   <title>Dellivery desk</title>
   <link rel="stylesheet" href="/css/desk.css">
+  <link rel="stylesheet" href="/css/brand-motion.css">
 </head>
 <body>
   <section id="login" class="login">
+    <div class="desk-gate">
+      <section class="gate-cover"><a href="/" class="home-link">← Dellivery</a><div><h1>Delivery <br>operations.</h1><p>Review missed deliveries, take over customer chats and book the next attempt.</p></div><div class="waybill" aria-hidden="true"></div></section>
     <form id="login-form" class="login-card" autocomplete="on">
-      <div class="logo big">D</div>
-      <h1>Dellivery desk</h1>
-      <p class="muted">NDR rescue console</p>
+      <img class="logo big" src="/delivery-icon.svg" width="52" height="52" alt="">
+      <h2>Desk sign-in</h2>
+      
       <label for="login-name">Your name</label>
       <input id="login-name" name="username" maxlength="40" autocomplete="username" required>
       <label for="login-pass">Desk password</label>
@@ -20,11 +24,11 @@
       <p class="error" id="login-error" role="alert" hidden></p>
       <button class="primary wide" id="login-btn" type="submit">Sign in</button>
     </form>
-  </section>
+  </div></section>
 
   <div id="app" class="app" hidden>
     <header class="top">
-      <div class="brandmark"><span class="logo">D</span><span>Dellivery desk</span></div>
+      <div class="brandmark"><img class="logo" src="/delivery-icon.svg" width="28" height="28" alt=""><span>Dellivery desk</span></div>
       <nav class="views" id="views">
         <button type="button" data-view="inbox" class="active">Conversations</button>
         <button type="button" data-view="metrics">Numbers</button>
@@ -38,11 +42,12 @@
       <button type="button" class="ghost" id="logout">Sign out</button>
     </header>
 
-    <section id="view-inbox" class="inbox no-side">
+    <section id="view-inbox" class="inbox no-side" data-pane="list">
+      <nav class="pane-nav" aria-label="Inbox panels"><button type="button" data-pane="list" aria-pressed="true">Inbox</button><button type="button" data-pane="thread" aria-pressed="false">Conversation</button><button type="button" data-pane="details" aria-pressed="false">Details</button></nav>
       <aside class="list-pane">
-        <div class="tabs" id="tabs"></div>
+        <h2 class="queue-title">Rescue inbox</h2><div class="tabs" id="tabs"></div>
         <div class="filters">
-          <input id="q" type="search" placeholder="Search AWB, NDR id, name" maxlength="64">
+          <input id="q" aria-label="Search conversations" type="search" placeholder="Search AWB, NDR id, name" maxlength="64">
           <div class="filter-row">
             <select id="f-reason" aria-label="Reason">
               <option value="">All reasons</option>
@@ -79,9 +84,9 @@
       </aside>
       <main class="conv-pane" id="conv-pane">
         <div class="empty" id="conv-empty">
-          <div class="empty-art">💬</div>
-          <p>Pick a conversation on the left.</p>
-          <p class="muted small">The <b>Queue</b> tab holds what needs a person: high-value orders, hand-offs and silent customers.</p>
+          <div class="chat-symbol" aria-hidden="true">•••</div>
+          <h2>Select a conversation</h2>
+          <p class="muted small">Open a case from the queue to review its delivery history and reply to the customer.</p>
         </div>
         <div class="conv" id="conv" hidden></div>
       </main>

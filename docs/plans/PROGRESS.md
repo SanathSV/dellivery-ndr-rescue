@@ -13,3 +13,12 @@
         - If he says it adds a stop, the answer is always the desk.
 
 - learnt : made AWB DLVS3BFCB22D for testing the system
+
+
+
+
+12/24/2026
+-> learnt that the monthly spending to run this is roughly around 2k INR which isnt bad cause its helping reduce the burn cause of the COD failure !
+-> EC2 + elastic ip +disk space is $22 roughly cause of the heavy polling cause TMS webhook is bad !!!
+-> and sarvam the ai api is roughly 50rs worst case soo tahts peace
+-> maybe adding extra costs for specific URLs etc...

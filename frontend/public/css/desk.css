@@ -205,3 +205,73 @@ label.check.inline { margin: 0; }
 }
 a.linkbtn { display: block; text-align: center; text-decoration: none; margin-top: 12px; }
 a.linkbtn.ghost { color: var(--ink); }
+
+/* Delivery desk palette */
+:root { --brand: #194835; --accent: #32704e; --accent-soft: #eaf3de; --soft: #f4f5ee; --ink: #21372e; --line: #d9e1d5; }
+.login { background: radial-gradient(#cbd4c6 1px,transparent 1px) 0 0 / 18px 18px,#eef0e5; }
+.login-card { border: 1px solid #ccd7ca; padding: 32px; box-shadow: 0 16px 38px #203d2912; }
+.login-card h1 { font: 500 32px/1.15 Georgia,serif; letter-spacing: -.05em; }
+.logo { background: #dafa82; color: #204534; font-style: italic; }
+button:focus-visible, a:focus-visible { outline: 3px solid #39895e; outline-offset: 2px; }
+
+/* Operator entry and dispatch workspace */
+.desk-gate { display:grid; grid-template-columns:1.15fr 1fr; width:min(850px,100%); border-radius:24px; overflow:hidden; background:white; border:1px solid var(--line); box-shadow:0 22px 60px #21372e18; }
+.gate-cover { display:flex; flex-direction:column; align-items:flex-start; justify-content:space-between; gap:36px; padding:clamp(28px,4vw,54px); color:#f7f6ee; background:#193f32; }
+.home-link { color:#dafa82; font-weight:650; text-decoration:none; }
+.gate-cover h1 { font:500 clamp(44px,5vw,70px)/.98 Georgia,serif; letter-spacing:-.055em; margin:0; }
+.gate-cover p { max-width:32ch; color:#d4e2d7; line-height:1.6; }
+.waybill { width:108px; height:25px; background:repeating-linear-gradient(90deg,#dafa82 0 2px,transparent 2px 6px,#dafa82 6px 7px,transparent 7px 10px); }
+.desk-gate .login-card { max-width:none; padding:clamp(24px,4vw,46px); box-shadow:none; border:0; align-self:center; }
+.login-card h2,.queue-title,.empty h2,.page h2 { font:500 32px/1.1 Georgia,serif; letter-spacing:-.045em; color:var(--brand); }
+.login-card h2 { margin:16px 0 24px; }
+.top { background:#193f32; color:#fff; min-height:62px; padding-inline:20px; }
+.top .views button { color:#dce7db; }
+.top .views button.active { color:#193f32; background:#daf398; }
+.top .views button:hover { background:#325a43; color:white; }
+.top .live { color:#c8ed90; }
+.top .live.off { color:#ffdc8c; }
+.top .ghost { color:var(--brand); }
+.queue-title { margin:20px 16px 6px; font-size:28px; }
+.tabs,.filters { padding-inline:14px; }
+.item { padding:12px 16px; }
+.conv-pane { background:radial-gradient(#d6dfd2 1px,transparent 1px) 0 0 / 18px 18px,#f0f3ea; }
+.empty { max-width:390px; }
+.empty h2 { font-size:30px; margin:16px 0 8px; }
+.chat-symbol { display:grid; place-items:center; margin:auto; width:62px; height:46px; border-radius:16px 16px 16px 2px; color:#dafa82; background:var(--brand); font-size:22px; letter-spacing:3px; }
+.transcript { background-color:#eef2e7; }
+.msg .b { border-radius:15px; padding:9px 13px; }
+.msg.customer .b { border-top-left-radius:3px; }
+.msg.bot .b { background:#deefcb; border-top-right-radius:3px; }
+.side-pane { background:#f5f6f0; padding:4px 10px 14px; }
+.sect { background:white; border:1px solid var(--line); border-radius:12px; margin-top:8px; }
+.sect h3 { color:var(--brand); }
+.card.hero { background:#204936; }
+.card.hero .v { color:#dbf59e; font-size:38px; }
+.panel { overflow-x:auto; }
+.table th { background:#f2f4ec; }
+.pane-nav { display:none; }
+@media(max-width:900px) {
+  .app { height:100dvh; }
+  .top { flex-wrap:wrap; gap:8px; padding:9px 12px; }
+  .views { order:2; width:100%; margin:0; overflow-x:auto; }
+  .inbox,.inbox.no-side { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); }
+  .pane-nav { display:flex; gap:6px; padding:8px 12px; background:white; border-bottom:1px solid var(--line); }
+  .pane-nav button { border:0; border-radius:8px; background:transparent; padding:7px 10px; }
+  .pane-nav button[aria-pressed="true"] { background:var(--accent-soft); color:var(--brand); font-weight:700; }
+  .no-side .pane-nav button[data-pane="details"],
+  .inbox:not([data-pane="list"]) .list-pane,
+  .inbox:not([data-pane="thread"]) .conv-pane,
+  .inbox:not([data-pane="details"]) .side-pane { display:none; }
+  .page { padding:16px 12px; }
+  .filters select,.agent-composer textarea { min-width:0; }
+}
+@media(max-width:600px) {
+  .desk-gate { grid-template-columns:1fr; }
+  .gate-cover { gap:18px; }
+  .gate-cover h1 { font-size:40px; }
+  .gate-cover h1 br { display:none; }
+  .gate-cover h1 br::after { content:" "; }
+  .gate-cover p { margin-bottom:0; }
+  .waybill,.login-card .logo { display:none; }
+  .card.hero { grid-column:1/-1; }
+}
