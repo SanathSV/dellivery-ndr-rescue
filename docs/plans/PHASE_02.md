@@ -1,7 +1,7 @@
 # PHASE_02: Every NDR reason and edge case
 
 **Roadmap:** `docs/PHASES.md`, Phase 2 · **Spec:** `PRODUCT_FEATURES.md` · **Builds on:** Phase 1 (`docs/plans/PHASE_01.md`, results in `PROGRESS.md`)
-**Status:** Agreed 24 Dec 2026, with the user's changes (pincode cache with a TTL setting, 600 s in production; fake TMS forwarding pincode reads; desk when a customer insists on an unserviceable pincode; `OPS_CONTACT` in `.env`). In progress: T1–T7 done (see `PROGRESS.md`); T8–T11 next. The `tms_contract_check.py --fake` mode listed under T3 moved to T10, where the live contract check is extended anyway.
+**Status:** Agreed 24 Dec 2026, with the user's changes (pincode cache with a TTL setting, 600 s in production; fake TMS forwarding pincode reads; desk when a customer insists on an unserviceable pincode; `OPS_CONTACT` in `.env`). **T1–T11 done on 24 Dec** (results in `PROGRESS.md`); T1–T7 committed (`a8812dd`), T8–T11 not yet; not deployed; waiting for the user's manual validation. The `tms_contract_check.py --fake` mode listed under T3 was built in T10, where the live contract check was extended anyway.
 **Time box:** T1–T7 on Thu 24 Dec, T8–T11 by Fri 25 Dec noon (`GAME_PLAN.md`). Cut order if behind: see §8.
 
 ---

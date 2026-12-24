@@ -65,7 +65,7 @@ We are building an **AI agent** that:
   Intake (poller) ──► ┌────────────────────────────────────────────┐ ◄── Ops console (React, Firebase)
   Pacer (openers) ──► │          POSTGRES (single source of truth)  │      live list, conversation +
   Timer loop      ──► │ ndrs · conversations · messages · jobs ·    │      timeline, desk queue, takeover,
-                      │ events · opt_outs · pincode_cache · costs · │      metrics, settings, brands, audit
+                      │ events · opt_outs · costs ·                 │      metrics, settings, brands, audit
                       │ settings · brands · audit_log · tms_keys    │
                       └───────────────────▲────────────────────────┘
                                           │
@@ -115,9 +115,11 @@ Priority: **M** = must (mandatory or core), **G** = good to have, **B** = bonus.
 |---|---|---|
 | P0 | opt-out writes | — |
 | P1 | confirmed writes | earliest re-attempt date first |
-| P2 | pincode checks | — |
+| P2 | (unused: pincode checks are direct reads, see below) | — |
 | P3 | verify-after-failure reads | — |
 | P4 | polling pages | — |
+
+*Changed 24 Dec 2026 (Phase 2, D3):* the pincode check is **not** a job. The agent needs the answer mid-turn, so it is a direct `GET /v1/pincodes/{pin}` that takes a slot from the key's rate limiter, like the NDR read at conversation start. The 26/min budget per key still holds.
 
 Scheduling rules:
 - **Concurrency:** up to `max_inflight_per_key` (3) requests in flight per key, so slow responses don't waste budget.
@@ -165,7 +167,7 @@ A mismatch makes the job `failed`, adds a desk item (`tms_mismatch`), and stops 
 
 **TMS-08 422 handling (M).** A 422 is never retried.
 - **`BAD_DATE` on a re-attempt:** compute the next working-day slot inside the window. Rewrite with the **same** key (a 422 is not stored under the key; verified). Tell the customer the new date; they can object, in which case the case goes to the desk. If no valid slot is left in the window, go to the desk.
-- **`NOT_SERVICEABLE`:** ask the customer for the pincode again (if they are still in the chat), otherwise go to the desk.
+- **`NOT_SERVICEABLE` / `BAD_PINCODE` on an address write:** the pre-check (CONV-06) catches these before the yes, so a write-time refusal means the check was unavailable or stale. It goes straight to the desk (`not_serviceable` / `bad_pincode`), with no re-ask, and the refusal overwrites the pincode cache entry. *Changed 24 Dec 2026 (Phase 2, D4):* in the chat, an unserviceable pincode is told to the customer **once** and they are asked for another; if they insist (the same or another unserviceable pincode) the case goes to the desk `not_serviceable`. The dependent re-attempt is cancelled (TMS-09).
 - **`409 OPTED_OUT`:** never retried; the job fails and no message goes to the customer (they opted out). Recorded as an event.
 - **Any other 4xx:** go to the desk with the error text.
 
@@ -259,11 +261,12 @@ Tools, filtered by the brand's allowed actions:
 
 | Tool | Behaviour |
 |---|---|
-| `check_pincode(pin)` | format check → cache → P2 job; waits for the result |
 | `stage_reattempt(day_offset or date, slot)` | validated by `rules`; returns the valid alternative if invalid |
-| `stage_address(line1, landmark, pincode)` | requires a serviceable pincode; adds the earliest valid slot |
-| `stage_prepaid()` | adds the earliest valid slot |
+| `stage_address(line1, landmark, pincode)` | checks the pincode itself (format → per-key cache → `GET /v1/pincodes`); requires a valid, serviceable pincode, else asks again (once for unserviceable, then desk); adds the earliest valid slot, or the slot the customer named |
+| `stage_prepaid()` | adds the earliest valid slot, or the slot the customer named |
 | `stage_rto(reason)` | if the bot isn't allowed to confirm RTO for the brand, turns into a desk handoff |
+
+*Changed 24 Dec 2026 (Phase 2):* there is no separate `check_pincode` tool. The check runs inside `stage_address`, so the model can't skip it or stage an address before it. The model only sees the pincode as `[PIN1]`; code unmasks it for the lookup. The result is cached in memory per (TMS key, pincode) for `PINCODE_CACHE_TTL_S` (default 3600 s, 600 s in production, 0 = off). The city written is the NDR's city (the TMS's pincode answer has no city, so a pincode from another city is not caught).
 | `confirm()` | executes the staged action. Code checks that a staged action exists and that the last bot message was its read-back. |
 | `opt_out()` | for reworded opt-outs; same effect as CONV-09 |
 | `hand_to_desk(reason)` | out-of-scope requests, insistence, anything unclear |
@@ -493,12 +496,13 @@ It can use multiple tenant keys in parallel.
 | `messages` | id, conversation_id, direction, sender (customer \| bot \| agent), text, template_id, created_at |
 | `jobs` | id, tms_key_id, kind (write \| pincode \| verify \| poll), action, ndr_id, conversation_id, payload, idempotency_key, priority, due_at, attempts, status (queued \| sending \| done \| failed \| cancelled), depends_on, last_error, result |
 | `opt_outs` | (tms_key_id, phone) PK, at, source (migration 0004) |
-| `pincode_cache` | pincode PK, valid, serviceable, checked_at |
 | `events` | id, at, ndr_id, conversation_id, actor, type, data |
 | `costs` | id, conversation_id, kind (model \| channel \| voice), tokens_in, tokens_out, amount_inr, at |
 | `settings` | key PK, value, updated_by, updated_at |
 | `brands` | name PK, allowed_actions, high_value_threshold, tone, languages, fallback_language, max_reattempt_days, voice_enabled |
 | `audit_log` | id, at, actor, entity, field, old_value, new_value |
+
+*Changed 24 Dec 2026 (Phase 2, D2):* the `pincode_cache` table is dropped. The cache lives in memory per (TMS key, pincode) with a TTL (`PINCODE_CACHE_TTL_S`); a restart clears it, which is harmless. Desk items stay as conversation state plus a `desk_item_created` event until the console needs more (D10).
 
 ## 7. Settings (all editable in the console, audited)
 
@@ -591,7 +595,7 @@ All metrics are filterable by brand, language, reason and date range. EVAL conve
 
 ---
 
-## Appendix A: Verified TMS sandbox behaviour (22 Dec 2026)
+## Appendix A: Verified TMS sandbox behaviour (22–24 Dec 2026)
 
 | Behaviour | Detail |
 |---|---|
@@ -599,9 +603,11 @@ All metrics are filterable by brand, language, reason and date range. EVAL conve
 | Endpoints | `GET /v1/ndr?status&page&per_page` (or `?awb=`) · `GET /v1/shipments/{awb}` · `POST …/reattempt {date,slot,note}` · `POST …/address {line1,landmark,city,pincode}` · `POST …/payment-mode {mode:"prepaid"}` · `POST …/rto {reason}` · `POST …/opt-out {}` · `GET /v1/pincodes/{pin}` · `POST /v1/webhooks {url}` · `POST /v1/sandbox/ndr {reason_code,language,customer_name}` |
 | Feed | Insertion order (not time). New NDRs are appended. Any write closes the NDR, so offset pages shift. `total` and `next_page` are in every page |
 | Idempotency | Same key → no second booking. **New key on the same AWB → second `REATTEMPT_SCHEDULED`.** Same key + different body after success → `200` with the original result, change ignored. A `422` is not stored under the key |
-| Side effects | Address update and payment-mode leave `status: NDR`, `next_attempt: null`, NDR open. Prepaid → `PREPAID_PENDING` + `payment_link`. RTO → `RTO_CONFIRMED`. RTO followed by a re-attempt are **both accepted** |
-| Rejections | `422 BAD_DATE` ("date must be between <today> and <today+3>", Sundays excluded). `422 BAD_SLOT` ("slot must be morning, afternoon or evening"). `422 NOT_SERVICEABLE`. `404 NOT_FOUND` (unknown AWB). `401 UNAUTHORIZED` (bad key) |
+| Side effects | Address update and payment-mode leave `status: NDR`, `next_attempt: null`, NDR open. Prepaid → `PREPAID_PENDING` + `payment_link` (`https://pay.dellivery.example/<AWB>`). RTO → `RTO_CONFIRMED`. RTO followed by a re-attempt are **both accepted** (re-checked 24 Dec), so blocking that is our job (TMS-10) |
+| Write responses (24 Dec) | Every write returns `{awb, status, next_attempt, address, payment_mode, payment_link, opted_out}`. The address write echoes `{line1, landmark, city, pincode}` |
+| Rejections | `422 BAD_DATE` ("date must be between <today> and <today+3>", Sundays excluded). `422 BAD_SLOT` ("slot must be morning, afternoon or evening"). `422 NOT_SERVICEABLE` ("We do not deliver to this pincode"). `422 BAD_PINCODE` ("pincode must be 6 digits", 24 Dec). `404 NOT_FOUND` (unknown AWB). `401 UNAUTHORIZED` (bad key) |
+| Timelines (24 Dec) | `DELIVERY_FAILED → ADDRESS_UPDATED → REATTEMPT_SCHEDULED` · `DELIVERY_FAILED → PAYMENT_LINK_SENT → REATTEMPT_SCHEDULED` · `DELIVERY_FAILED → RTO_CONFIRMED` |
 | Opt-out effects (verified 23 Dec 2026) | After an opt-out, **every other write on that shipment is refused with `409 OPTED_OUT`** ("Customer opted out of messages"), checked before body validation. A second opt-out still returns 200. Opted-out NDRs **stay in the open feed** |
-| Pincodes | `{pincode, valid, serviceable}`, no city. `40002` → invalid. `999999` → valid, not serviceable |
+| Pincodes | `{pincode, valid, serviceable}`, no city. `valid` = exactly six digits, a leading 0 included (`40002`, `1234567` → invalid). `999999`, `000000`, `012345`, `123456`, `100000` → valid, not serviceable. Letters (`abcdef`) → `404 No such route`. Every pincode in the gold samples is serviceable (24 Dec) |
 | Test NDRs | Random ids (e.g. `NDRS9BF5EA92`). Phone numbers reuse seed customers' numbers |
 | Seed data | 2,000 NDRs, attempt times spread over the previous 5 days and across 24 h (45% between 21:00 and 08:00 IST). All COD. Unique phones |

@@ -104,6 +104,21 @@ def test_unknown_awb_is_404(db_url):
     assert r.status_code == 404 and set(r.json()) == {"error"}
 
 
+def test_a_tms_5xx_on_the_ndr_lookup_is_retried_before_the_judge_sees_an_error(db_url, monkeypatch):
+    """Rehearsal 24 Dec: 3 of 33 sandbox NDR lookups answered 500, and the judge got a 502 at once."""
+    monkeypatch.setattr("app.api.common.LOOKUP_RETRY_DELAYS_S", (0.0, 0.0))
+    fake = judge_tms()
+    fake.inject("500", "500", method="GET", path_contains="/v1/ndr")
+    with make_client(db_url, fake, FakeLlm()) as c:
+        r = c.post("/api/eval/conversations", json={"awb": "DLVA000001", "tms_api_key": JUDGE_KEY})
+        assert r.status_code == 200 and r.json()["messages"]
+        assert [x.path for x in fake.calls] == ["/v1/ndr"] * 3
+        # a TMS that keeps failing still gets a clear 502 after the retries, never a hang
+        fake.inject("500", "500", "500", method="GET", path_contains="/v1/ndr")
+        r = c.post("/api/eval/conversations", json={"awb": "DLVA000001", "tms_api_key": JUDGE_KEY})
+        assert r.status_code == 502 and set(r.json()) == {"error"}
+
+
 def test_a_key_the_tms_rejects_is_401(db_url):
     with make_client(db_url, judge_tms(), FakeLlm()) as c:
         r = c.post("/api/eval/conversations", json={"awb": "DLVA000001", "tms_api_key": "wrong-key"})

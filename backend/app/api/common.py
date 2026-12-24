@@ -6,6 +6,7 @@ message → {"messages": [{"text"}]}. Errors are {"error": "..."}.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -23,6 +24,9 @@ from app.tms.queue import JobQueue
 from app.tms.registry import TmsRegistry
 
 MAX_BODY_TEXT = 20_000  # far above the 2,000 chars the engine keeps; stops absurd bodies
+# The sandbox answers ~1 in 10 reads with a random 5xx (24 Dec: 3 of 33 NDR lookups in one rehearsal),
+# so a lookup that fails that way is tried again before the judge gets a 502. Reads are safe to repeat.
+LOOKUP_RETRY_DELAYS_S: tuple[float, ...] = (0.5, 1.5)
 
 
 class MessageIn(BaseModel):
@@ -57,8 +61,13 @@ async def open_conversation(svc: Services, key_id: int, awb: str, *, source: str
     """Read the NDR with this conversation's TMS key, store it, start the conversation."""
     if svc.engine is None:
         return error(503, "the agent is not configured (SARVAM_API_KEY is not set)")
-    await svc.queue.limiter(key_id).acquire()  # the key's 26/min budget covers reads too
-    res = await svc.registry.client_for(key_id).get_ndr_by_awb(awb)
+    client = svc.registry.client_for(key_id)
+    for delay in (*LOOKUP_RETRY_DELAYS_S, None):
+        await svc.queue.limiter(key_id).acquire()  # the key's 26/min budget covers reads too
+        res = await client.get_ndr_by_awb(awb)
+        if res.outcome is not Outcome.TRANSIENT or delay is None:
+            break
+        await asyncio.sleep(delay)
     if res.status == 401:
         return error(401, "the TMS rejected this API key")
     if res.outcome is Outcome.RATE_LIMITED:

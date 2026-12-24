@@ -18,7 +18,7 @@ backend/
   alembic/        database migrations
   tests/unit/     no network, no database
   tests/integration/  need the Postgres container
-  scripts/        tms_contract_check.py (live sandbox check), chat.py (talk to the agent),
+  scripts/        tms_contract_check.py (fake vs live sandbox check), chat.py (talk to the agent),
                   agent_eval.py (sample conversations through the real agent)
 eval/             our own harder agent cases (kept apart from the client's samples)
 data/             pilot pack (read only)
@@ -61,10 +61,11 @@ From `backend/`:
 
 The integration tests drop and recreate the database named in `TEST_DATABASE_URL`. They refuse to run unless its name ends in `_test`.
 
-**Live check against the real sandbox.** This confirms the fake TMS still matches reality. It writes to 2 NDRs, so use a spare test tenant:
+**Contract check.** The same 27 checks (re-attempt, opt-out, pincodes, address → re-attempt, payment-mode, RTO, errors) run against the fake TMS and the real sandbox. If both pass, the fake the model test uses can be trusted. The live run writes to 5 NDRs, so it makes a throwaway tenant:
 
 ```bash
-TMS_API_KEY=<test-tenant-key> .venv/Scripts/python scripts/tms_contract_check.py --allow-writes
+.venv/Scripts/python scripts/tms_contract_check.py --fake                          # the fake, no network
+.venv/Scripts/python scripts/tms_contract_check.py --allow-writes --new-tenant     # the real sandbox, a new tenant
 ```
 
 ## Talk to the agent
@@ -75,8 +76,9 @@ Needs `SARVAM_API_KEY` in `.env`. The TMS write is simulated (always accepted). 
 .venv/Scripts/python scripts/chat.py --lang hinglish --debug         # tool calls, guards, tokens, ₹
 .venv/Scripts/python scripts/chat.py --today 2026-12-26T10:00        # pretend it's Saturday 10:00 IST
 .venv/Scripts/python scripts/chat.py --reason ADDRESS_ISSUE --city Bengaluru --debug   # or COD_NOT_READY, CUSTOMER_REFUSED
-.venv/Scripts/python scripts/agent_eval.py                           # 136 Phase 1 samples, scorecard, ₹
-.venv/Scripts/python scripts/agent_eval.py --extra --show            # our 20 harder cases, with transcripts
+.venv/Scripts/python scripts/agent_eval.py                           # 279 samples, every reason, scorecard, ₹
+.venv/Scripts/python scripts/agent_eval.py --extra --show            # our 40 harder cases, with transcripts
+.venv/Scripts/python scripts/agent_eval.py --action address_update   # one gold action
 ```
 
 ## Model test and judge rehearsal
@@ -84,18 +86,22 @@ Needs `SARVAM_API_KEY` in `.env`. The TMS write is simulated (always accepted). 
 Both talk to a running server over HTTP, the way graders do. From the repo root:
 
 ```bash
-# Model test (EVAL-02): 112 samples, real Sarvam, a fake TMS per conversation.
-# Needs a LOCAL server with TEST_MODE_ENABLED=true (never on EC2).
-backend/.venv/Scripts/python eval/run_model_test.py --base-url http://127.0.0.1:8000            # scorecard + ₹
-backend/.venv/Scripts/python eval/run_model_test.py --extras --show                             # + redirect, abusive
+# Model test (EVAL-02): all 279 samples with customer turns (the 21 no-reply ones need Phase 3's timer),
+# real Sarvam, a fake TMS per conversation. Needs a LOCAL server with TEST_MODE_ENABLED=true (never on EC2).
+backend/.venv/Scripts/python eval/run_model_test.py --base-url http://127.0.0.1:8000            # scorecard + ₹, ~10 min
+backend/.venv/Scripts/python eval/run_model_test.py --action address_update --show              # one action, every transcript
+backend/.venv/Scripts/python eval/run_model_test.py --ids CONV122,CONV010                       # chosen samples
 
 # Judge rehearsal (EVAL-04): new sandbox NDRs, our eval hooks, then the real shipment timeline.
-backend/.venv/Scripts/python eval/run_judge_rehearsal.py --base-url http://127.0.0.1:8000      # 2 reasons x 4 languages
+backend/.venv/Scripts/python eval/run_judge_rehearsal.py --base-url http://127.0.0.1:8000      # 5 reasons x 4 languages
+backend/.venv/Scripts/python eval/run_judge_rehearsal.py --reasons ADDRESS_ISSUE --languages en,ta --offset 3
 backend/.venv/Scripts/python eval/run_judge_rehearsal.py --base-url https://40-192-20-69.sslip.io
 backend/.venv/Scripts/python eval/run_judge_rehearsal.py --one --language hinglish             # 1 NDR to drive by hand
 ```
 
-The rehearsal creates a new sandbox tenant each run (so the dev tenant is never written to) and only uses samples whose day is bookable at the moment you run it.
+The model test passes a sample when the right write happened, for example the gold address (line1, landmark, pincode) written before the re-attempt, a must-reject pincode asked again and never written, the payment link in the last message, or a return with no re-attempt. Opt-out and no-promise samples must pass 100%, everything else at least 95%.
+
+The rehearsal creates a new sandbox tenant each run (so the dev tenant is never written to) and then reads the real shipment timeline. It expects one `REATTEMPT_SCHEDULED` on the asked day; `ADDRESS_UPDATED` then `REATTEMPT_SCHEDULED`; `PAYMENT_LINK_SENT` then `REATTEMPT_SCHEDULED`, with the link in the last reply; or one `RTO_CONFIRMED` and no re-attempt. Re-attempt samples are used only if their day is bookable when you run it; `--offset` picks other address, prepaid and refused samples.
 
 Run one Sarvam script at a time: they share the account's 60 requests/min.
 
@@ -214,6 +220,115 @@ Don't paste real addresses: digits are masked, but street and landmark words are
 - The sandbox allows 30 requests/min per key. The bot keeps itself to 26 (pincode checks included), so a burst of Postman calls on the same key can make it wait.
 - Pincode answers are cached per TMS key for `PINCODE_CACHE_TTL_S` seconds (3600 by default, 600 in production, 0 = no cache). A cached "serviceable" can't make the bot promise anything: "Booked ✔" only follows the TMS accepting the address write, and a refusal there corrects the cache at once.
 - **Every NDR made with `POST /v1/sandbox/ndr` has the same phone number.** A `STOP` blocks that phone on the TMS key it was said on, so after one `STOP`, every later sandbox NDR **on the same key** gets no messages at all. That is the opt-out rule working, not a bug. Other keys (another judge, a fresh tenant) are not affected.
+
+## Look inside the database
+
+Every query below only reads. Replace `c_…` with a conversation id (the `conversation_id` a start call returns, `{{cid}}` in Postman) and `DLV…` with an AWB.
+
+**Open a SQL prompt**
+
+```bash
+docker exec -it ndr-rescue-postgres-1 psql -U ndr ndr                     # laptop
+ssh -t ndr-ec2 docker exec -it ndr-rescue-ec2-postgres-1 psql -U ndr ndr  # server
+docker exec ndr-rescue-postgres-1 psql -U ndr ndr -c "SELECT count(*) FROM conversations;"   # one query, no prompt
+```
+
+Inside `psql`: `\dt` lists the tables, `\d conversations` shows a table's columns, `\x auto` folds wide rows, `\q` quits.
+
+**What each table holds**
+
+| Table | One row per | Key columns |
+|---|---|---|
+| `conversations` | chat with a customer | `id` (`c_…`), `state` (active, awaiting_confirm, writing, booked, returned, opted_out, desk, handoff_pending), `outcome`, `desk_reason`, `source` (eval, http, test), `staged_action`, `booking` |
+| `messages` | message in or out | `direction` (in, out), `text` (what the customer saw or wrote), `safe_text` (what the model saw), `template_id` (empty when the model wrote it) |
+| `events` | thing that happened (the timeline) | `type`, `actor`, `data` (ids and codes, never customer text) |
+| `jobs` | TMS write (and its check) | `action` (reattempt, address, payment-mode, rto, opt-out), `status` (queued, sending, verifying, done, failed, cancelled), `idempotency_key`, `depends_on`, `last_error`, `result` |
+| `ndrs` | failed delivery read from a TMS | `ndr_id`, `awb`, `reason_code`, `brand`, `city`, `preferred_language` |
+| `opt_outs` | phone that said STOP, per TMS key | `tms_key_id`, `phone`, `source`, `at` |
+| `costs` | model turn | `tokens_in`, `tokens_out`, `amount_inr` |
+| `tms_keys` | TMS key we have seen | `id`, `kind` (own, eval, fake), `label`. Never select `secret` |
+
+**Conversations**
+
+```sql
+-- the 10 latest, with their shipment
+SELECT c.id, n.awb, n.reason_code, c.source, c.language, c.state, c.outcome, c.desk_reason, c.created_at
+FROM conversations c JOIN ndrs n ON n.id = c.ndr_pk ORDER BY c.created_at DESC LIMIT 10;
+
+-- the conversations of one AWB
+SELECT c.id, c.state, c.outcome, c.created_at
+FROM conversations c JOIN ndrs n ON n.id = c.ndr_pk WHERE n.awb = 'DLV…' ORDER BY c.created_at;
+
+-- the status of one conversation: what is staged, whether its write has landed
+SELECT state, outcome, desk_reason, language, staged_action->>'action' AS staged,
+       booking->>'settled' AS write, resolved_at
+FROM conversations WHERE id = 'c_…';
+
+-- how many are in each state
+SELECT state, outcome, count(*) FROM conversations GROUP BY state, outcome ORDER BY count(*) DESC;
+
+-- the desk queue, oldest first
+SELECT id, desk_reason, created_at FROM conversations WHERE state = 'desk' ORDER BY created_at;
+
+-- per source: contacted, booked, returned, desk, opted out
+SELECT source, count(*) AS conversations,
+       count(*) FILTER (WHERE state = 'booked') AS booked, count(*) FILTER (WHERE state = 'returned') AS returned,
+       count(*) FILTER (WHERE state = 'desk') AS desk, count(*) FILTER (WHERE state = 'opted_out') AS opted_out
+FROM conversations GROUP BY source;
+```
+
+**Messages**
+
+```sql
+-- the transcript, with the template behind each bot message
+SELECT id, direction, template_id, left(text, 120) AS text FROM messages WHERE conversation_id = 'c_…' ORDER BY id;
+
+-- what the model saw: digits as [PIN1], [N1], the name as [NAME]
+SELECT direction, safe_text FROM messages WHERE conversation_id = 'c_…' ORDER BY id;
+```
+
+**Events (the timeline)**
+
+```sql
+-- one conversation
+SELECT at, actor, type, data FROM events WHERE conversation_id = 'c_…' ORDER BY id;
+
+-- one shipment, across all its conversations and TMS jobs
+SELECT e.at, e.type, e.data FROM events e JOIN ndrs n ON n.id = e.ndr_pk WHERE n.awb = 'DLV…' ORDER BY e.id;
+```
+
+Useful `type`s: `staged`, `write_requested`, `job_queued`, `tms_request`, `tms_response`, `tms_retry_scheduled`, `job_cancelled`, `write_settled`, `pincode_checked`, `desk_item_created`, `opted_out`, `agent_turn` (rounds, guards, tools, tokens, ₹).
+
+**Jobs (TMS writes)**
+
+```sql
+-- every write for one AWB, in order: an address or payment-mode write comes before its re-attempt (depends_on)
+SELECT id, action, status, attempts, idempotency_key, depends_on, last_error, result->>'code' AS code
+FROM jobs WHERE awb = 'DLV…' ORDER BY id;
+
+-- writes that are not done (waiting, retrying, failed, cancelled)
+SELECT id, awb, action, status, attempts, last_error, updated_at FROM jobs WHERE status <> 'done' ORDER BY id DESC LIMIT 20;
+```
+
+**NDRs, opt-outs, costs, keys**
+
+```sql
+SELECT id, ndr_id, awb, reason_code, brand, preferred_language, city, ingested_at FROM ndrs WHERE awb = 'DLV…';
+
+-- opt-outs (phone left out on purpose); before judging this should be 0 on the server
+SELECT tms_key_id, source, at FROM opt_outs ORDER BY at DESC;
+
+-- model cost of one conversation, and per day
+SELECT count(*) AS model_turns, sum(tokens_in) AS tokens_in, sum(tokens_out) AS tokens_out, sum(amount_inr) AS inr
+FROM costs WHERE conversation_id = 'c_…';
+SELECT date(at AT TIME ZONE 'Asia/Kolkata') AS day, count(*) AS model_turns, round(sum(amount_inr), 4) AS inr
+FROM costs GROUP BY 1 ORDER BY 1 DESC;
+
+-- TMS keys, without the secret
+SELECT id, kind, label, left(fingerprint, 12) AS fingerprint, created_at FROM tms_keys ORDER BY id;
+```
+
+The database holds real customer text (`messages.text`, `ndrs`). Don't paste query results into chats, tickets or AI tools.
 
 ## Environment variables
 

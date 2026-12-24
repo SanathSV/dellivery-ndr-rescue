@@ -21,6 +21,7 @@ from typing import Any
 from app.rules import address as rules_address
 from app.rules import pincode as rules_pincode
 from app.rules import slots as rules_slots
+from app.rules.masking import PLACEHOLDER
 from app.rules.slots import SlotConfig
 
 # Slots we OFFER must still be bookable when the customer answers. At 10:00 the afternoon
@@ -400,6 +401,24 @@ _NO_LANDMARK = {"none", "no", "no landmark", "nil", "na", "n/a", "nothing", "nah
                 "कोई नहीं", "नहीं", "இல்லை"}
 
 
+def _newer_pincode(ctx: ToolContext, used: tuple[str, ...]) -> str | None:
+    """A six-digit pincode the customer wrote in THIS message that the model didn't pass (CONV-05 cross-check).
+
+    The model sometimes keeps the placeholder of the pincode it was told is wrong ("Sorry, [PIN2] hai" after
+    "[PIN1] is not right"); asking about [PIN1] again would loop on a pincode the customer already replaced.
+    """
+    for m in PLACEHOLDER.finditer(ctx.customer_text):
+        p = m.group(0)
+        if m.group(1) == "PIN" and p not in used and len(rules_pincode.normalize(ctx.mask_map.get(p, ""))) == 6:
+            return p
+    return None
+
+
+def _use_newer(pin_safe: str, newer: str) -> ToolOutcome:
+    return ToolOutcome({"ok": False, "problem": f"{pin_safe} is the old pincode; the customer has just sent {newer}",
+                        "next": f"Call stage_address again with pincode {newer} and the same address."})
+
+
 async def stage_address(ctx: ToolContext, args: dict[str, Any]) -> ToolOutcome:
     landmark_arg = args.get("landmark")
     no_landmark = isinstance(landmark_arg, str) and rules_address.clean_landmark(landmark_arg).casefold() in _NO_LANDMARK
@@ -416,6 +435,8 @@ async def stage_address(ctx: ToolContext, args: dict[str, Any]) -> ToolOutcome:
                                                     "(usually the latest)"})
     pin_safe = " ".join(pin.placeholders)
     if pin.problem == rules_pincode.WRONG_LENGTH:
+        if newer := _newer_pincode(ctx, pin.placeholders):
+            return _use_newer(pin_safe, newer)
         return ToolOutcome({"ok": False, "pincode_check": {"valid": False},
                             "next": "The system asks the customer for the pincode again. Write nothing."},
                            AskAgain("pincode_invalid", pin.value, pin_safe))
@@ -425,6 +446,8 @@ async def stage_address(ctx: ToolContext, args: dict[str, Any]) -> ToolOutcome:
         if answer is not None:
             check = {"valid": bool(answer.valid), "serviceable": bool(answer.serviceable),
                      "cached": bool(getattr(answer, "cached", False))}
+            if not (answer.valid and answer.serviceable) and (newer := _newer_pincode(ctx, pin.placeholders)):
+                return _use_newer(pin_safe, newer)
             if not answer.valid:
                 return ToolOutcome({"ok": False, "pincode_check": check,
                                     "next": "The system asks the customer for the pincode again. Write nothing."},

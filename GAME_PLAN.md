@@ -8,13 +8,13 @@ Written Wed 23 Dec, 11:30 PM. That leaves about **4 days**. This is the honest v
 |---|---|---|---|
 | Discovery note (M1) | 10 | `docs/discovery.md` written | It's about 3 pages and the limit is 2. Trim it. |
 | TMS client (M2) | 15 | Retries, rate limit, idempotent writes: done and tested | **Pagination**: we only read one NDR by AWB. We need to read the feed page by page. |
-| Agent (M3) | 20 | Re-attempts in 4 languages; read-back before every write | **The other 3 reasons** (address, prepaid, refused → RTO). **One reminder** to people who go quiet. A polite close. |
-| Write-back + timeline (M4) | 15 | Re-attempt and opt-out written once; every event logged | Address, payment-mode and RTO writes. A timeline someone can actually look at. |
+| Agent (M3) | 20 | **All 5 reasons in 4 languages** (Thu 24): re-attempt, address fix with pincode check, prepaid with the link, refused → return after a yes, abuse → polite close; read-back before every write | **One reminder** to people who go quiet (Phase 3) |
+| Write-back + timeline (M4) | 15 | Every write type written once (address → re-attempt and payment-mode → re-attempt in order; no re-attempt after a return); every event logged | A timeline someone can actually look at (console) |
 | Ops console (M5) | 15 | Nothing yet | Live list with filters, a conversation view, takeover, and 4 numbers (contacted, resolved, rescued %, time to resolve) |
 | Safety (M6) | 10 | Masked model requests, masked logs (done tonight), STOP, no promises | Nothing big |
 | Engineering | 15 | Deployed on EC2 with HTTPS, 461 tests, README | **Public GitHub repo**, a final README pass |
 | Good to have (G1, G2) | — | Model test 142/142, ₹0.0018 per conversation, ₹0.0026 per rescued shipment; judge rehearsal 8/8 | Per-brand settings |
-| Bonus | +30 | Replies in Hindi and Tamil script already work | Pincode check comes with the address work. Voice call: probably skip. |
+| Bonus | +30 | Replies in Hindi and Tamil script; pincode serviceability check (done Thu 24) | Voice call: probably skip. |
 
 **The two biggest gaps are the other three reasons (Agent + Write-back = 35 marks) and the console (15 marks). Everything else is polish.**
 
@@ -23,7 +23,7 @@ Written Wed 23 Dec, 11:30 PM. That leaves about **4 days**. This is the honest v
 | When | Do | Why first |
 |---|---|---|
 | **Wed night / Thu morning** | ~~Finish Phase 1: model test scorecard and the judge rehearsal script~~ **Done** (142/142 and 8/8). Left for you: commit and deploy | It was 90% done, and the scorecard feeds G1 |
-| **Thu 24** | **Phase 2: all 5 reasons.** Address fix with pincode check, switch to prepaid, refused → RTO after a yes, abusive → polite close, discount demands → no promise | The graders' hidden chats cover every reason. Right now 3 of 5 get "the desk will contact you". |
+| **Thu 24** | ~~**Phase 2: all 5 reasons.** Address fix with pincode check, switch to prepaid, refused → RTO after a yes, abusive → polite close, discount demands → no promise~~ **Done** (scores in `PROGRESS.md`). Left for you: commit and deploy (add `PINCODE_CACHE_TTL_S=600` and `OPS_CONTACT` to the server's `.env.prod`) | The graders' hidden chats cover every reason |
 | **Fri 25** | **Phase 3, small version:** read the NDR feed page by page (M2), send one reminder after silence, then hand to the desk (M3). Start the console. | Pagination and the reminder are named in the marking. The fancy scheduler isn't. |
 | **Sat 26** | **Console:** list + filters, conversation view, "take over" button, the 4 numbers. A simple customer chat page. Brand settings as a file. | 15 marks, and it's what the judges will click on |
 | **Sun 27** (stop at 9 PM) | Public GitHub repo, README, final deploy, trim the discovery note, rehearse the walkthrough. Keep 2 hours spare. | Without a public repo and a working URL, nothing else counts |

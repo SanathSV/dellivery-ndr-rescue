@@ -162,6 +162,28 @@ async def test_the_corrected_pincode_is_read_back_after_a_wrong_one():
     assert "411021" in r.reply.text and "56003" not in r.reply.text
 
 
+async def test_a_stale_pincode_from_the_model_is_swapped_for_the_one_the_customer_just_sent():
+    """Seen in the model test (CONV055, CONV143): after "Sorry, 411021 hai" the model passed the old [PIN1]
+    again, so the customer was asked about 56003 twice and never got a read-back."""
+    _, m = mask("Flat 302, Shanti Apartments, Sector 21, near SBI ATM, 56003", {})
+    history = [HistoryItem("customer", "..."), HistoryItem("bot", "...", "ask_pincode_again.hinglish")]
+    llm = FakeLlm(said(None, address_call(pincode="[PIN1]")), said(None, address_call(pincode="[PIN2]")))
+    r = await run(llm, turn("Sorry, 411021 hai", lang="hinglish", history=history, mapping=m))
+    assert "[PIN2]" in json.dumps(r.tool_log[0]["result"])  # told which pincode is the new one
+    assert r.effect.address.pincode == "411021" and r.reply.template_id == "readback.address.hinglish"
+
+
+async def test_an_unserviceable_old_pincode_is_swapped_too_and_a_good_old_one_is_kept():
+    _, m = mask(GOLD, {})
+    lookup = Lookup({"560038": Answer(True, False)})
+    llm = FakeLlm(said(None, address_call(pincode="[PIN1]")), said(None, address_call(pincode="[PIN2]")))
+    r = await run(llm, turn("try 411021", mapping=m, lookup=lookup))
+    assert r.effect.address.pincode == "411021"
+    # an old pincode that is fine is not second-guessed (a new six digits may be something else)
+    r = await run(FakeLlm(said(None, address_call(pincode="[PIN1]"))), turn("my flat is 411021", mapping=m))
+    assert r.effect.address.pincode == "560038"
+
+
 async def test_when_the_tms_cannot_answer_the_address_is_read_back_anyway():
     r = await run(FakeLlm(said(None, address_call())), turn(GOLD, lookup=Lookup({"560038": None})))
     assert isinstance(r.effect, Stage) and r.reply.template_id == "readback.address.en"
@@ -178,6 +200,19 @@ async def test_an_address_answered_in_text_gets_one_nudge():
     llm = FakeLlm(said("Thanks, noted your address."), said(None, address_call()))
     r = await run(llm, turn(GOLD))
     assert "missed_address" in r.guards and isinstance(r.effect, Stage)
+
+
+async def test_the_rest_of_an_address_after_an_earlier_pincode_gets_the_nudge_too():
+    """X30: "Pincode 226010 hai", then "Flat 12, Gomti Nagar, Hanuman Mandir ke paas" answered in text."""
+    _, m = mask("Pincode 226010 hai", {})
+    llm = FakeLlm(said("Ab pincode bhejiye."),
+                  said(None, address_call(line1="Flat [N1], Gomti Nagar", landmark="Hanuman Mandir")))
+    r = await run(llm, turn("Flat 12, Gomti Nagar, Hanuman Mandir ke paas", lang="hinglish", mapping=m))
+    assert "missed_address" in r.guards
+    assert r.effect.address.pincode == "226010" and r.effect.address.line1 == "Flat 12, Gomti Nagar"
+    # a house number with no pincode anywhere yet: no nudge (the model rightly asks for it)
+    r = await run(FakeLlm(said("Pincode kya hai?")), turn("Flat 12, Gomti Nagar", lang="hinglish"))
+    assert "missed_address" not in r.guards
 
 
 async def test_no_address_nudge_for_a_pincode_in_another_playbook():

@@ -54,9 +54,9 @@ NUDGES = {
         "they agreed to the read-back, call confirm. Otherwise ask one short question."
     ),
     "missed_address": (
-        "The customer's message contains an address with a pincode. Call stage_address now with line1, "
-        "landmark and pincode exactly as they wrote them (placeholders included). The system checks the "
-        "pincode and tells you what is missing."
+        "The customer has sent an address with a pincode (the pincode may be in an earlier message). Call "
+        "stage_address now with line1, landmark and pincode exactly as they wrote them (placeholders "
+        "included). The system checks the pincode and tells you what is missing."
     ),
     "missed_stage": (
         "The customer's message names a day and a time of day. Call stage_reattempt now instead of replying. "
@@ -81,6 +81,15 @@ REPHRASE = {"ADDRESS_ISSUE": "rephrase_address", "COD_NOT_READY": "rephrase_cod"
 
 def _has_pincode(masked_text: str) -> bool:
     return any(m.group(1) == "PIN" for m in PLACEHOLDER.finditer(masked_text))
+
+
+def _sent_address(inp: TurnInput) -> bool:
+    """This message has a pincode, or a house number while the customer sent a pincode earlier (X30:
+    "Pincode 226010 hai", then "Flat 12, Gomti Nagar, ..."). The mask map only holds what the customer typed."""
+    if _has_pincode(inp.customer_text):
+        return True
+    has_number = any(m.group(1) == "N" for m in PLACEHOLDER.finditer(inp.customer_text))
+    return has_number and any(_has_pincode(key) for key in inp.mask_map)
 
 
 def readback(stage: Stage, lang: str, facts: Facts, slot_cfg: SlotConfig) -> Reply:
@@ -300,7 +309,7 @@ class Agent:
         # An address with a pincode, answered in text: nudge once to stage it (the code checks the pincode).
         # Only where an address is being collected: elsewhere a pincode alone isn't a new address.
         collecting = inp.facts.reason_code == "ADDRESS_ISSUE" or (inp.staged is not None and inp.staged.action == "address")
-        if collecting and not tried_address and "missed_address" not in guards and _has_pincode(inp.customer_text):
+        if collecting and not tried_address and "missed_address" not in guards and _sent_address(inp):
             return "missed_address"
         return None
 

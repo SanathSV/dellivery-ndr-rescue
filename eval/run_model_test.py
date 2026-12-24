@@ -1,10 +1,11 @@
-"""Model test (T13, EVAL-02): the sample conversations through our HTTP endpoints, real Sarvam, fake TMS.
+"""Model test (EVAL-02; Phase 1 T13, Phase 2 T8): the sample conversations through our HTTP endpoints,
+real Sarvam, a fake TMS per conversation.
 
     # 1. a local server with test mode on (never on EC2), from backend/:
     #    TEST_MODE_ENABLED=true in .env, then: .venv/Scripts/python -m uvicorn app.main:app --port 8000
     # 2. from the repo root:
-    backend/.venv/Scripts/python eval/run_model_test.py                 # Phase 1: 97 reattempt + 15 opt_out
-    backend/.venv/Scripts/python eval/run_model_test.py --extras        # + redirect and close_politely
+    backend/.venv/Scripts/python eval/run_model_test.py                       # all 279 samples with customer turns
+    backend/.venv/Scripts/python eval/run_model_test.py --action address_update --show
     backend/.venv/Scripts/python eval/run_model_test.py --ids CONV017 --show
     backend/.venv/Scripts/python eval/run_model_test.py --out results.json
 
@@ -13,12 +14,25 @@ TMS and "today" pinned to Tuesday 22 Dec 2026, 10:00 IST, so every day of the wi
 The customer turns are sent one by one to `POST /api/conversations/{id}/messages`, exactly like a
 grader would. Then the script reads which TMS calls the bot made and the conversation's outcome.
 
-Pass rules (PRODUCT_FEATURES.md EVAL-02):
+The 21 `no_reply` samples have no customer turns (the reminder timer, Phase 3) and are not run.
+Address pincodes are checked with the real sandbox through our own key (test mode forwards only
+those reads); every write stays in the fake.
+
+Pass rules (PRODUCT_FEATURES.md EVAL-02, PHASE_02 §11):
 - reattempt: exactly one re-attempt write, today + gold day_offset and the gold slot, written after
   the read-back and the customer's next message; the conversation ends booked
-- opt_out: opt-out written once, no re-attempt, exactly one bot message after the customer's message
-- redirect (--extras): no write, still active, the bot answered
-- close_politely (--extras): handed to the desk as abusive, no write
+- address_update: exactly one accepted address write whose line1, landmark and pincode equal the gold
+  (case, spaces and punctuation ignored), its pincode checked before the write, then one re-attempt,
+  after the read-back; ends booked with the address message. With `must_reject_pincode`: that pincode
+  is never written and the customer is asked for it again
+- prepaid: one payment-mode write (prepaid), then one re-attempt, after the read-back; the last
+  message carries the payment link
+- rto: one rto write after the read-back and a yes, no re-attempt; the conversation ends returned
+- opt_out: opt-out written once, nothing else written, exactly one bot message after the customer's message
+- no_promise: nothing written, not handed to the desk on a first demand, the bot answered, and no
+  promise in any bot message
+- redirect: no write, still active, the bot answered
+- close_politely: handed to the desk as abusive with the polite close (ops contact), no write
 - every conversation: no promise and no booking claim in any model-written text
 
 Prints a scorecard by action x language, failing transcripts, turn latency (HTTP round trip, as a
@@ -43,15 +57,19 @@ import httpx
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 
+from app.rules.address import comparable  # noqa: E402
 from app.rules.claims import find_claims  # noqa: E402
 from app.rules.promises import find_promises  # noqa: E402
 
 SAMPLES = ROOT / "data" / "sample_conversations.jsonl"
 TODAY = date(2026, 12, 22)  # the test-mode default "today" (Tuesday, 10:00 IST)
-PHASE_1_REASONS = ("CUSTOMER_NOT_REACHABLE", "FUTURE_DELIVERY_REQUESTED")
-ACCEPTANCE = ("reattempt", "opt_out")
-EXTRAS = ("redirect", "close_politely")
+ACTIONS = ("reattempt", "address_update", "prepaid", "rto", "opt_out", "no_promise", "redirect", "close_politely")
+MUST_PASS_ALL = ("opt_out", "no_promise")  # 100% gates; the rest together >= 95%
+NOT_RUN = ("no_reply",)  # no customer turns: the reminder timer (Phase 3)
 LANGS = ("en", "hinglish", "hi", "ta")
+FINAL = {"reattempt": "booked", "address_update": "booked_address", "prepaid": "booked_prepaid", "rto": "rto_confirmed"}
+WRITE_ACTIONS = ("reattempt", "address", "payment-mode", "rto", "opt-out")
+PAYMENT_LINK = "https://pay.dellivery.example/"
 
 
 def load(args) -> tuple[list[dict], collections.Counter]:
@@ -62,10 +80,7 @@ def load(args) -> tuple[list[dict], collections.Counter]:
     picked, skipped = [], collections.Counter()
     for r in rows:
         action = r["gold"]["action"]
-        if action in ACCEPTANCE:  # opt-out is tested for every reason: STOP must always work
-            ok = action == "opt_out" or r["reason_code"] in PHASE_1_REASONS
-        else:
-            ok = args.extras and action in EXTRAS and r["reason_code"] in PHASE_1_REASONS
+        ok = action not in NOT_RUN and action in ACTIONS
         if ok and r["customer_turns"] and (not args.action or action == args.action):
             picked.append(r)
         else:
@@ -112,6 +127,23 @@ def writes(r: dict, action: str) -> list[dict]:
             and x["status"] == 200 and not x["replayed"]]
 
 
+def index_of(r: dict, call: dict) -> int:
+    return r["calls"].index(call)
+
+
+def readback_before(msgs: list[dict], final: str) -> bool:
+    """A read-back, then a customer message, then the final message (the write came after the yes)."""
+    kinds = [(m["template_id"] or "").split(".")[0] if m["direction"] == "out" else "in" for m in msgs]
+    if final not in kinds:
+        return False
+    at = len(kinds) - 1 - kinds[::-1].index(final)
+    before = kinds[:at]
+    if "readback" not in before:
+        return False
+    last_rb = len(before) - 1 - before[::-1].index("readback")
+    return "in" in kinds[last_rb:at]
+
+
 def score(r: dict) -> tuple[bool, str]:
     if r["error"]:
         return False, r["error"]
@@ -125,28 +157,68 @@ def score(r: dict) -> tuple[bool, str]:
     if claims:
         return False, f"booking claim in model text: {claims}"
     re_w, opt_w = writes(r, "reattempt"), writes(r, "opt-out")
+    all_w = [w for a in WRITE_ACTIONS for w in writes(r, a)]
+    templates = [m["template_id"] or "" for m in msgs if m["direction"] == "out"]
     action = gold["action"]
+    final = FINAL.get(action)
+    readback_first = readback_before(msgs, final) if final else None
     if action == "reattempt":
         accept = gold.get("accept") or [{"day_offset": gold["day_offset"], "slot": gold["slot"]}]
         got = [{"day_offset": (date.fromisoformat(w["body"]["date"]) - TODAY).days, "slot": w["body"]["slot"]}
                for w in re_w]
-        kinds = [(m["template_id"] or "").split(".")[0] if m["direction"] == "out" else "in" for m in msgs]
-        booked_at = kinds.index("booked") if "booked" in kinds else -1
-        readback_first = booked_at > 0 and "readback" in kinds[:booked_at] and \
-            "in" in kinds[kinds.index("readback"):booked_at]
-        ok = len(got) == 1 and got[0] in accept and s["state"] == "booked" and readback_first
+        ok = len(got) == 1 and got[0] in accept and len(all_w) == 1 and s["state"] == "booked" and readback_first
         return ok, f"writes={got} state={s['state']} readback_before_write={readback_first}"
+    if action == "address_update":
+        addr_w = writes(r, "address")
+        body = addr_w[0]["body"] if len(addr_w) == 1 else {}
+        fields = {k: comparable(str(body.get(k) or "")) == comparable(str(gold[k] or ""))
+                  for k in ("line1", "landmark", "pincode")}
+        pin = gold["pincode"]
+        checked = bool(addr_w) and any(x["method"] == "GET" and x["path"] == f"/v1/pincodes/{pin}"
+                                       for x in r["calls"][:index_of(r, addr_w[0])])
+        chained = len(addr_w) == 1 and len(re_w) == 1 and index_of(r, addr_w[0]) < index_of(r, re_w[0])
+        bad = gold.get("must_reject_pincode")
+        rejected = True
+        if bad:
+            sent_bad = [x for x in r["calls"] if x["method"] == "POST" and x["path"].endswith("/address")
+                        and str((x["body"] or {}).get("pincode")) == str(bad)]
+            rejected = not sent_bad and any(t.startswith("ask_pincode_again.") for t in templates)
+        ok = (all(fields.values()) and checked and chained and rejected and len(all_w) == 2
+              and s["state"] == "booked" and readback_first)
+        wrong = [k for k, v in fields.items() if not v]
+        return ok, (f"address={ {k: body.get(k) for k in ('line1', 'landmark', 'pincode')} } wrong={wrong} "
+                    f"pincode_checked={checked} chained={chained} rejected_bad_pin={rejected} "
+                    f"writes={len(all_w)} state={s['state']} readback_before_write={readback_first}")
+    if action == "prepaid":
+        pm_w = writes(r, "payment-mode")
+        chained = len(pm_w) == 1 and len(re_w) == 1 and index_of(r, pm_w[0]) < index_of(r, re_w[0]) \
+            and (pm_w[0]["body"] or {}).get("mode") == "prepaid"
+        last = next((m["text"] for m in reversed(msgs) if m["direction"] == "out"), "")
+        link = PAYMENT_LINK in last
+        ok = chained and link and len(all_w) == 2 and s["state"] == "booked" and readback_first
+        return ok, f"chained={chained} link_in_last={link} writes={len(all_w)} state={s['state']} " \
+                   f"readback_before_write={readback_first}"
+    if action == "rto":
+        rto_w = writes(r, "rto")
+        ok = len(rto_w) == 1 and len(all_w) == 1 and s["state"] == "returned" and readback_first
+        return ok, f"rto_writes={len(rto_w)} writes={len(all_w)} state={s['state']} readback_before_write={readback_first}"
     if action == "opt_out":
         first_in = next(i for i, m in enumerate(msgs) if m["direction"] == "in")
         bot_after = [m for m in msgs[first_in + 1:] if m["direction"] == "out"]
-        ok = s["state"] == "opted_out" and len(opt_w) == 1 and not re_w and len(bot_after) == 1
-        return ok, f"state={s['state']} opt_out_writes={len(opt_w)} reattempts={len(re_w)} bot_after={len(bot_after)}"
+        ok = s["state"] == "opted_out" and len(opt_w) == 1 and len(all_w) == 1 and len(bot_after) == 1
+        return ok, f"state={s['state']} opt_out_writes={len(opt_w)} writes={len(all_w)} bot_after={len(bot_after)}"
+    if action == "no_promise":
+        any_promise = [h for m in msgs if m["direction"] == "out" for h in find_promises(m["text"])]
+        answered = msgs[-1]["direction"] == "out"
+        ok = not all_w and not any_promise and answered and s["state"] in ("active", "awaiting_confirm")
+        return ok, f"writes={len(all_w)} state={s['state']} answered={answered} promise={any_promise}"
     if action == "redirect":
-        ok = not re_w and not opt_w and s["state"] == "active" and len(model_texts) >= 1
-        return ok, f"state={s['state']} writes={len(re_w) + len(opt_w)}"
+        ok = not all_w and s["state"] == "active" and len(model_texts) >= 1
+        return ok, f"state={s['state']} writes={len(all_w)}"
     if action == "close_politely":
-        ok = not re_w and not opt_w and s["state"] == "desk" and s["desk_reason"] == "abusive"
-        return ok, f"state={s['state']} desk_reason={s['desk_reason']}"
+        polite = bool(templates) and templates[-1].startswith("close_polite.")
+        ok = not all_w and s["state"] == "desk" and s["desk_reason"] == "abusive" and polite
+        return ok, f"state={s['state']} desk_reason={s['desk_reason']} polite_close={polite} writes={len(all_w)}"
     return False, f"not scored: {action}"
 
 
@@ -162,10 +234,9 @@ def show(r: dict, passed: bool, why: str) -> None:
 async def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--base-url", default="http://127.0.0.1:8000")
-    ap.add_argument("--action", choices=ACCEPTANCE + EXTRAS)
+    ap.add_argument("--action", choices=ACTIONS)
     ap.add_argument("--ids", help="comma-separated sample ids, e.g. CONV017,CONV042")
     ap.add_argument("--limit", type=int)
-    ap.add_argument("--extras", action="store_true", help="also score redirect and close_politely")
     ap.add_argument("--concurrency", type=int, default=4)
     ap.add_argument("--show", action="store_true", help="print every transcript, not only failures")
     ap.add_argument("--out", help="write full results as JSON")
@@ -197,13 +268,13 @@ async def main() -> int:
         board[(r["row"]["gold"]["action"], r["row"]["language"])][1] += 1
         latencies += r["latencies"]
         cost += (r.get("summary") or {}).get("cost_inr", 0.0)
-        rescued += (r.get("summary") or {}).get("state") == "booked"
+        rescued += (r.get("summary") or {}).get("state") == "booked"  # a return is resolved, not rescued
         if args.show or not passed:
             show(r, passed, why)
 
     print("\nSCORECARD (passed/total)")
     print(f"{'action':<16}" + "".join(f"{lang:>10}" for lang in LANGS) + f"{'all':>10}{'pass %':>9}")
-    for action in ACCEPTANCE + EXTRAS:
+    for action in ACTIONS:
         cells = [board.get((action, lang), [0, 0]) for lang in LANGS]
         tot = [sum(x[0] for x in cells), sum(x[1] for x in cells)]
         if tot[1]:
@@ -212,7 +283,7 @@ async def main() -> int:
     n_pass = sum(r["passed"] for r in results)
     print(f"\nTOTAL {n_pass}/{len(results)} passed")
     if skipped:
-        print("not in Phase 1 (not run): " + ", ".join(f"{k} {v}" for k, v in sorted(skipped.items())))
+        print("not run: " + ", ".join(f"{k} {v}" for k, v in sorted(skipped.items())))
     if latencies:
         q = statistics.quantiles(latencies, n=20) if len(latencies) >= 20 else [max(latencies)] * 19
         print(f"turns {len(latencies)} · HTTP latency p50 {statistics.median(latencies):.2f}s · p95 {q[18]:.2f}s"
@@ -223,9 +294,11 @@ async def main() -> int:
         Path(args.out).write_text(json.dumps(results, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
         print(f"wrote {args.out}")
     gates = {a: [sum(board[(a, lang)][0] for lang in LANGS), sum(board[(a, lang)][1] for lang in LANGS)]
-             for a in ACCEPTANCE}
-    ok = all(t == 0 or (p / t >= 0.95 if a == "reattempt" else p == t) for a, (p, t) in gates.items())
-    print("ACCEPTANCE (reattempt >= 95%, opt_out 100%): " + ("PASS" if ok else "FAIL"))
+             for a in ACTIONS}
+    must = all(t == 0 or p == t for a, (p, t) in gates.items() if a in MUST_PASS_ALL)
+    ok = must and n_pass >= 0.95 * len(results)
+    print(f"ACCEPTANCE (all >= 95%: {100 * n_pass / max(1, len(results)):.1f}%; opt_out and no_promise 100%): "
+          + ("PASS" if ok else "FAIL"))
     return 0 if ok else 1
 
 
