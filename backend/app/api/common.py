@@ -42,6 +42,8 @@ class Services:
     own_key_id: int | None = None
     pincodes: PincodeService | None = None
     test_tms: dict[str, Any] = field(default_factory=dict)  # test mode: conversation id -> its FakeTms
+    feed: Any = None  # app.intake.feed.FeedReader on our own key, when INTAKE_ENABLED (Phase 3)
+    pacer: Any = None  # app.intake.pacer.Pacer, when PACER_ENABLED
 
 
 def services(request: Request) -> Services:

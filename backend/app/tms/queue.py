@@ -234,6 +234,14 @@ class JobQueue:
         self._kick(tms_key_id)
         return job_id  # type: ignore[return-value]
 
+    async def pending_writes(self, tms_key_id: int) -> int:
+        """Write jobs on this key not sent or answered yet (queued or sending). Feed reads wait while there
+        are any (PHASE_03 D7: opt-outs and bookings first); the pacer pauses above PACER_MAX_QUEUE (INT-04)."""
+        async with self._sm() as s:
+            n = await s.scalar(select(func.count(Job.id)).where(
+                Job.tms_key_id == tms_key_id, Job.kind == "write", Job.status.in_(("queued", "sending"))))
+        return int(n or 0)
+
     async def get(self, job_id: int) -> JobView:
         async with self._sm() as s:
             job = await s.get(Job, job_id)

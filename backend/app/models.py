@@ -60,6 +60,7 @@ class Ndr(Base):
         UniqueConstraint("tms_key_id", "ndr_id", name="uq_ndrs_key_ndr"),
         Index("ix_ndrs_key_awb", "tms_key_id", "awb"),
         Index("ix_ndrs_phone", "phone"),
+        Index("ix_ndrs_key_seen", "tms_key_id", "last_seen_open_at"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -82,6 +83,10 @@ class Ndr(Base):
     items: Mapped[list[Any] | None] = mapped_column(JSONB)
     raw: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     ingested_at: Mapped[datetime] = _now_col()
+    # Feed reader (Phase 3): first seen after the first full read (goes first, INT-03); the last time
+    # it was in the open feed (an NDR the feed no longer lists is closed: the pacer skips it).
+    new_arrival: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    last_seen_open_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Conversation(Base):
@@ -89,12 +94,13 @@ class Conversation(Base):
     __table_args__ = (
         Index("ix_conversations_ndr", "ndr_pk"),
         Index("ix_conversations_state", "state"),
+        Index("ix_conversations_silence", "silence_deadline", postgresql_where=text("silence_deadline IS NOT NULL")),
     )
 
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
     ndr_pk: Mapped[int] = mapped_column(ForeignKey("ndrs.id"), nullable=False)
     tms_key_id: Mapped[int] = mapped_column(ForeignKey("tms_keys.id"), nullable=False)
-    source: Mapped[str] = mapped_column(String(10), nullable=False)  # eval | http | test
+    source: Mapped[str] = mapped_column(String(10), nullable=False)  # eval | http | test | pacer
     is_eval: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     language: Mapped[str] = mapped_column(String(10), nullable=False)  # en | hi | hinglish | ta
     script: Mapped[str] = mapped_column(String(12), nullable=False)  # latin | devanagari | tamil
@@ -111,6 +117,11 @@ class Conversation(Base):
     clock_override: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _now_col()
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Silence timer (TIME-01, Phase 3): when it acts next, and what it does then (waiting: the
+    # reminder; reminded: the no-reply step). NULL while the bot isn't waiting for the customer.
+    silence_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    silence_stage: Mapped[str | None] = mapped_column(String(10))
+    reminders_sent: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default=text("0"))
 
 
 class Message(Base):

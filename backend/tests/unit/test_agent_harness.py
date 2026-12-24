@@ -128,7 +128,9 @@ async def test_sunday_is_refused_and_code_offers_monday_as_a_read_back():
 async def test_yes_to_the_offered_slot_confirms_it():
     staged = Stage("reattempt", date(2026, 12, 28), "morning", offered_instead=True)
     offer = HistoryItem("bot", "That slot isn't available ...", "readback.alternative.en")
-    r = await run(FakeLlm(said(None, call("confirm"))), turn("ok", history=[offer], staged=staged))
+    inp = turn("ok", history=[offer], staged=staged)
+    inp.now = ist(2026, 12, 26, 10, 0)  # the Saturday of the offer above: Mon 28 is bookable
+    r = await run(FakeLlm(said(None, call("confirm"))), inp)
     assert r.effect == Confirm(staged)
 
 

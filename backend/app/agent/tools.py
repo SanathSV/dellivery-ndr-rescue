@@ -14,7 +14,7 @@ injects (Karan: "Use it before writing the address"). That is why `execute` is a
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -496,11 +496,41 @@ def stage_rto(ctx: ToolContext, args: dict[str, Any]) -> ToolOutcome:
     return _offer(ctx, Stage("rto", reason=reason))
 
 
+def still_bookable(now: datetime, stage: Stage, cfg: SlotConfig) -> bool:
+    """Can the staged change's slot still be booked at `now`? A return has no slot."""
+    if stage.action == "rto" or stage.date is None or stage.slot is None:
+        return True
+    return rules_slots.is_valid(now, stage.date, stage.slot, cfg)
+
+
+def restaged(now: datetime, stage: Stage, cfg: SlotConfig) -> Stage | None:
+    """The same change at the nearest bookable slot at or after its own (else the earliest one), offered
+    instead. None when nothing in the window can be booked."""
+    later = now + OFFER_MARGIN
+    alt = None
+    if stage.date is not None and stage.slot is not None:
+        alt = rules_slots.nearest_valid(later, stage.date, stage.slot, cfg)
+    alt = alt or rules_slots.earliest(later, cfg)
+    return replace(stage, date=alt.date, slot=alt.slot, offered_instead=True) if alt is not None else None
+
+
 def confirm(ctx: ToolContext, args: dict[str, Any]) -> ToolOutcome:
     if ctx.staged is None:
         return ToolOutcome({"ok": False, "problem": "nothing is staged: stage the change first"})
     if not ctx.last_bot_was_readback:
         return ToolOutcome({"ok": False, "problem": "the customer has not seen the read-back yet; do not confirm"})
+    if not still_bookable(ctx.now, ctx.staged, ctx.slot_cfg):
+        # A "yes" long after the read-back (a reminder in between, PHASE_03 D4): its slot has passed or is
+        # now too close. Never write it as it is: code offers the nearest bookable slot for a new yes.
+        new = restaged(ctx.now, ctx.staged, ctx.slot_cfg)
+        if new is None:
+            return ToolOutcome({"ok": False, "problem": "the slot in the read-back can no longer be booked and "
+                                "no other slot is free", "next": "The system hands this to the team. Write nothing."},
+                               Desk("bad_date_no_slot"))
+        assert new.date is not None and new.slot is not None
+        return ToolOutcome({"ok": False, "problem": "the slot in the read-back can no longer be booked",
+                            "offered": _slot_ref(ctx.now, rules_slots.Slot(new.date, new.slot)),
+                            "next": "The system offers this slot to the customer. Write nothing."}, new)
     return ToolOutcome({"ok": True, "next": "The system books it and tells the customer. Write nothing."},
                        Confirm(ctx.staged))
 

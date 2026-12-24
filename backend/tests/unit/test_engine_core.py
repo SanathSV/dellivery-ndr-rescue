@@ -230,3 +230,73 @@ def test_every_reason_has_its_own_opener():
         ndr = NdrView("NDR9", reason, "Plum", "Face wash", 399, customer_name="Kavya Sharma")
         state, opener = core.start(ndr)
         assert state.status == "active" and opener[0].template_id == f"opener.{reason}.en"
+
+
+# --- Phase 3: the one reminder and stale read-backs (PHASE_03 D3, D4) ---------------------------
+
+
+def core_and_clock(*replies) -> tuple[ConversationCore, FixedClock]:
+    clock = FixedClock(NOW)
+    return ConversationCore(Agent(FakeLlm(*replies)), clock), clock
+
+
+def test_a_customer_who_never_wrote_is_asked_the_openers_question_again():
+    core, clock = core_and_clock()
+    state, _ = core.start(NDR)
+    clock.advance(minutes=45)
+    sent, stale = core.reminder(NDR, state)
+    assert stale is None and len(sent) == 1
+    assert sent[0].template_id == "reminder.CUSTOMER_NOT_REACHABLE.en"
+    assert "Fri 25 Dec" in sent[0].text and "STOP" in sent[0].text and "Kavya" not in sent[0].text
+
+
+def test_the_reminders_last_day_is_computed_when_it_is_sent():
+    core, clock = core_and_clock()
+    state, _ = core.start(NDR)  # Tue: the window ends Fri 25 Dec
+    clock.advance(days=1)  # Wed: the window now ends Sat 26 Dec
+    sent, _ = core.reminder(NDR, state)
+    assert "Sat 26 Dec" in sent[0].text
+
+
+async def test_a_waiting_readback_gets_the_readback_reminder_and_a_yes_still_confirms():
+    core, clock = core_and_clock(said(None, call("stage_reattempt", day_offset=2, slot="morning")),
+                                 said(None, call("confirm")))
+    state, _ = core.start(NDR)
+    await core.handle(NDR, state, "day after tomorrow morning")
+    clock.advance(minutes=45)
+    sent, stale = core.reminder(NDR, state)
+    assert stale is None and sent[0].template_id == "reminder.readback.en"
+    await core.handle(NDR, state, "yes")
+    assert state.status == "confirming" and state.pending_write == Stage("reattempt", date(2026, 12, 24), "morning")
+
+
+async def test_a_readback_whose_slot_passed_is_offered_again_at_the_next_slot():
+    core, clock = core_and_clock(said(None, call("stage_reattempt", day_offset=0, slot="evening")))
+    state, _ = core.start(NDR)
+    await core.handle(NDR, state, "today evening")
+    clock.advance(hours=4, minutes=30)  # 14:30: today 16:00 is now within the 2 h buffer
+    sent, stale = core.reminder(NDR, state)
+    assert stale == Stage("reattempt", date(2026, 12, 22), "evening")
+    assert state.staged == Stage("reattempt", date(2026, 12, 23), "morning")
+    assert sent[0].template_id == "readback.alternative.en" and "Wed 23 Dec" in sent[0].text
+
+
+async def test_a_late_yes_to_a_slot_that_passed_is_never_written_as_it_is():
+    core, clock = core_and_clock(said(None, call("stage_reattempt", day_offset=0, slot="evening")),
+                                 said(None, call("confirm")), said(None, call("confirm")))
+    state, _ = core.start(NDR)
+    await core.handle(NDR, state, "today evening")
+    clock.advance(hours=4, minutes=30)
+    out = await core.handle(NDR, state, "yes")
+    assert state.status == "active" and out.effect == Stage("reattempt", date(2026, 12, 23), "morning")
+    assert out.sent[0].template_id == "readback.alternative.en"
+    await core.handle(NDR, state, "yes")  # a yes to the new slot books that one
+    assert state.status == "confirming" and state.pending_write == Stage("reattempt", date(2026, 12, 23), "morning")
+
+
+async def test_a_customer_who_went_quiet_mid_chat_gets_the_general_reminder():
+    core, clock = core_and_clock(said("Which day suits you?"))
+    state, _ = core.start(NDR)
+    await core.handle(NDR, state, "hello?")
+    sent, _ = core.reminder(NDR, state)
+    assert sent[0].template_id == "reminder.general.en"

@@ -74,6 +74,10 @@ NUDGES = {
 }
 
 
+# Messages after which the customer's "yes" confirms the staged change: the read-backs, and the
+# reminder sent when a read-back got no answer (PHASE_03 D3).
+READBACK_TEMPLATES = ("readback.", "reminder.readback.")
+
 # When the model loops (max_rounds), each playbook asks again in its own way.
 REPHRASE = {"ADDRESS_ISSUE": "rephrase_address", "COD_NOT_READY": "rephrase_cod",
             "CUSTOMER_REFUSED": "rephrase_refused"}
@@ -141,9 +145,10 @@ class TurnInput:
 
     @property
     def last_bot_was_readback(self) -> bool:
+        """The bot's last message was a read-back, or the reminder about one (Phase 3): a "yes" now confirms."""
         for item in reversed(self.history):
             if item.role == "bot":
-                return bool(item.template_id and item.template_id.startswith("readback."))
+                return bool(item.template_id and item.template_id.startswith(READBACK_TEMPLATES))
         return False
 
 

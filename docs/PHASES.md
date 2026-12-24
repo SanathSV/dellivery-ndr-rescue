@@ -253,6 +253,7 @@ The **MVP is Phase 1**: the graders' eval hooks run a real "not reachable" or "c
   - quiet hours, STOP and the brand voice toggle (default on) apply
   - never for eval conversations
   - the outcome is logged; an unanswered call goes to the desk
+  - **end-to-end request walkthrough** (added 24 Dec at the user's request): `docs/REQUEST_FLOW.md` follows one conversation from the HTTP request through every backend method and back to the response (eval hook → `api/common` → `Engine.handle_message` → `ConversationCore` → agent harness and tools → job queue → TMS client → the reply), with the request and response at each step and the file and function to open, so the user can trace any request through the code. The same for a timer-sent reminder and the no-reply step
 - **Dependencies:** Phases 1–6. A telephony account.
 - **Acceptance criteria:**
   - a call only reaches the test number

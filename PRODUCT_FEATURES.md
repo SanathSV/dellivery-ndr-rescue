@@ -131,6 +131,8 @@ Scheduling rules:
 **TMS-03 Rate limiter (M).** A sliding 60 s window per key, capped at `tms_rate_per_min` (26). Polling may only send while the window count is at or below the cap minus `poll_reserve` (5). Each key has its own budget, so our flow test never slows a grader's key.
 - *Acceptance:* under load, no 60 s window exceeds 26 calls per key (unit test with a fake clock).
 
+*Changed 24 Dec 2026 (Phase 3, D7):* there is no `poll_reserve`. Feed reads are direct reads through the key's limiter (like the pincode check), and each page **waits while that key has queued writes** (at most 30 s), so opt-outs and bookings go first.
+
 **TMS-04 429 handling (M).**
 - On a 429, pause the whole queue for that key for `Retry-After` (seconds or HTTP date). If the header is missing, back off 2/4/8… s capped at 60 s, plus jitter.
 - Re-queue the same job at the front of its lane with the **same** key.
@@ -192,6 +194,8 @@ A mismatch makes the job `failed`, adds a desk item (`tms_mismatch`), and stops 
 - New `ndr_id`s are stored and marked `new_arrival`.
 - Webhook (`POST /v1/webhooks`) is optional and may only ever be a speed-up; polling stays the source of truth.
 
+*Changed 24 Dec 2026 (Phase 3, D8):* pages shift as writes close NDRs, so a full re-read runs every `FULL_READ_INTERVAL_S` (3600) to catch anything a shift skipped. Only NDRs first seen by a **tail poll** are `new_arrival`; one a full read finds late was skipped by a shift and is backlog. Each NDR records `last_seen_open_at`; the pacer opens only NDRs seen since the latest full read began. Our own key only (`INTAKE_ENABLED`, default on).
+
 **INT-03 Priority score (M).** Order, highest first:
 1. new arrivals (after startup)
 2. reason: FUTURE_DELIVERY_REQUESTED > COD_NOT_READY > ADDRESS_ISSUE > CUSTOMER_NOT_REACHABLE > CUSTOMER_REFUSED
@@ -206,7 +210,11 @@ Optional `backlog_max_age_h` (default: none) skips very old NDRs.
 - Sends no openers during quiet hours. Night arrivals go out from 08:00 in priority order.
 - *Acceptance:* the opener rate never exceeds the setting, and openers pause when the write queue is over the threshold.
 
+*Changed 24 Dec 2026 (Phase 3, D1, D9):* the rate is `PACER_INTERVAL_S` (3 s between openers ≈ 20/min). `PACER_ENABLED` is **off by default** until customers can answer (Phase 4 web chat); otherwise every opener comes back as a `no_reply` desk item. `PACER_MAX_OPENERS` caps the total (0 = no cap; the flow test uses it). Pacer conversations have source `pacer`.
+
 **INT-05 High-value routing (M).** NDRs with `cod_amount` at or above the brand's `high_value_threshold` go straight to the desk queue (reason `high_value`) with no bot contact.
+
+*Changed 24 Dec 2026 (Phase 3, D11):* the pacer only. A judge's eval start always gets the bot (193 of the 2,000 seed NDRs are at or above ₹1,500). One threshold for all brands for now (`HIGH_VALUE_THRESHOLD`, 1500).
 
 **INT-06 One conversation per NDR (M).** Opt-out is per phone. If a second NDR arrives for a phone with an open conversation, its opener waits until the first conversation closes.
 
@@ -328,13 +336,19 @@ The model has no discount or refund tool. Costs (tokens in/out × price) are wri
 - Every bot message that needs an answer (opener, question, read-back) **overwrites** the deadline with now + `reminder_delay_min` (45).
 - The deadline is cleared by a customer reply, the conversation closing, or a desk claim.
 
+*Changed 24 Dec 2026 (Phase 3, D1, D2):* every timing is in **seconds** in `.env`: `REMINDER_DELAY_S` (2700), `HANDOFF_DELAY_S` (2700), `MAX_REMINDERS` (1), `TIMER_SCAN_S` (30). A customer reply restarts the deadline; `reminders_sent` is never reset, so after one reminder the next silence goes straight to the no-reply step. The deadline is also cleared while a write is in flight.
+
 **TIME-02 Timer loop (M).** Every `timer_scan_s` (30) seconds, find conversations whose deadline has passed, take the conversation lock and re-check:
 - **`waiting` and reminders sent < `max_reminders` (1):** send one context-aware reminder, set `reminded`, and set the deadline to now + `handoff_delay_min` (45).
 - **`reminded`:** (bonus: voice call, VOICE-01), then hand to the desk with reason `no_reply` or `went_silent_at:<step>`. Unconfirmed staged changes are shown to the desk and never written.
 
 **TIME-03 Quiet hours (M).** A reminder due between 21:00 and 08:00 is moved to 08:00. Handoffs to the desk can happen at any time.
 
+*Changed 24 Dec 2026 (Phase 3, D3–D5):* `TIMER_SCAN_S` is only the longest sleep; the loop wakes at the earliest deadline. The reminder repeats the reason's ask with the last bookable day computed when it is sent, or refers to a pending read-back; a read-back whose slot has passed is re-staged with the next bookable slot and read back again, and `confirm` refuses a staged slot that is no longer bookable. The no-reply handoff sends the customer **no** message. Test conversations are never touched by the loop: `POST /api/test/conversations/{id}/advance` moves their clock and runs the same check.
+
 **TIME-04 Return after handoff (M).** If a customer replies after a handoff and no agent has claimed the case, the bot resumes and the item leaves the desk queue. If an agent has claimed it, the agent handles it.
+
+*Changed 24 Dec 2026 (Phase 3, D10):* only after a **silence** handoff (`no_reply`, `went_silent_at:*`). Abuse, discount, call-me and the other desk cases stay with the desk. Claims come with the Phase 4 console.
 
 **TIME-05 Eval conversations (M).** The deadline applies (harmless; shows up as an EVAL-tagged desk item). Voice calls are never placed.
 
@@ -365,6 +379,8 @@ The model has no discount or refund tool. Costs (tokens in/out × price) are wri
 - `POST /api/conversations` starts a conversation: by `awb` on our real TMS key, or in test mode from a test case on the fake TMS.
 - `POST /api/conversations/{id}/messages {text}` returns `{messages:[{text}]}` **after the turn is fully acted on**, including TMS writes, up to `turn_timeout_s` (60). If that runs out, it returns the holding message.
 - Used by the test runner and the simulator.
+
+*Changed 24 Dec 2026 (Phase 3, D14, D15):* mounted only with `INTERNAL_API_ENABLED=true` (default false; on for the laptop, off on EC2 until the console has a login). Two reads: `GET /api/conversations?awb=` and `GET /api/conversations/{id}` (messages, state, desk reason, silence clock): a reminder is sent by the timer, not as an answer, so it only shows there. Eval conversations are never served. With only `TEST_MODE_ENABLED`, test conversations can still be answered.
 
 **CH-04 Eval hooks (M, exact contract).** Enabled only when `EVAL_HOOKS_ENABLED=true`.
 - `POST /api/eval/conversations {"awb","tms_api_key"}`:
@@ -458,6 +474,8 @@ Toggles change existing features only; there is no tool authoring. Every change 
 
 It then checks the TMS end state per shipment: at most one booking per NDR, no writes after opt-out, no bad dates, every confirmed outcome present.
 
+*Changed 24 Dec 2026 (Phase 3, D12):* it makes a **throwaway sandbox tenant** (never our dev or prod key), its own database `ndr_flow_test` and its own server, and runs **50** NDRs by default (`--ndrs`). It also checks: every silent customer got exactly one reminder then the desk, high value got no message, the pace and priority order, no 429 on the feed read.
+
 **EVAL-04 Judge rehearsal (G).** `eval/run_judge_rehearsal.py`:
 1. creates sandbox NDRs (`POST /v1/sandbox/ndr`) matching sample cases
 2. drives **our eval hooks**
@@ -481,6 +499,8 @@ It can use multiple tenant keys in parallel.
 - Sarvam speech handles the audio, and the phone number is never sent to the AI provider
 - the outcome is logged; no answer goes to the desk
 - quiet hours and STOP apply; never for eval conversations
+
+*Changed 24 Dec 2026 (Phase 3):* the no-reply step is a swappable method chosen by `NO_REPLY_ESCALATION`: `desk` now; `voice` is added in Phase 7 and falls back to the desk on any failure.
 
 **Also counted as bonus, already in scope:** pincode serviceability check (CONV-06), replies in Tamil and Hindi script (CONV-03).
 
@@ -512,9 +532,10 @@ It can use multiple tenant keys in parallel.
 | max_inflight_per_key / poll_starvation_s | 3 / 90 | TMS-02 |
 | slow_rate_per_min / slow_mode_min | 20 / 3 | TMS-04 |
 | retry_max / backoff_base_s / backoff_cap_s / http_timeout_s | 5 / 2 / 60 / 10 | TMS-05 |
-| poll_interval_s | 60 | INT-02 |
-| pacer_rate_per_min / pacer_max_queue / backlog_max_age_h | 20 / 50 / none | INT-04 |
-| reminder_delay_min / handoff_delay_min / max_reminders / timer_scan_s | 45 / 45 / 1 / 30 | TIME |
+| poll_interval_s / full_read_interval_s / feed_per_page | 60 / 3600 / 50 | INT-02 |
+| pacer_interval_s / pacer_max_queue / pacer_max_openers / backlog_max_age_h | 3 / 50 / 0 (no cap) / none | INT-04 |
+| reminder_delay_s / handoff_delay_s / max_reminders / timer_scan_s | 2700 / 2700 / 1 / 30 | TIME |
+| no_reply_escalation | desk | TIME-02, VOICE |
 | quiet_hours | 21:00–08:00 IST | TIME-03, INT-04, VOICE |
 | slot hours (morning / afternoon / evening) | 09–12 / 12–16 / 16–20 | CONV-08 |
 | slot_buffer_h / blocked_dates | 2 / [] | CONV-08 |

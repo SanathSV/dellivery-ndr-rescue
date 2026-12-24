@@ -1,7 +1,7 @@
 # Phase 3 implementation plan: reminders, the no-reply step, feed paging, paced openers (small version)
 
 **Roadmap:** `docs/PHASES.md`, Phase 3 · **Spec:** `PRODUCT_FEATURES.md` · **Builds on:** Phases 1–2 (`docs/plans/PHASE_01.md`, `PHASE_02.md`; results in `PROGRESS.md`; Phase 2 committed as `a8812dd` + `22eed30`)
-**Status:** Agreed 24 Dec 2026. The user asked for every timing in seconds in `.env`, and for a way to see and answer paced conversations before the web chat exists (D13–D15). Q1–Q4 (D9–D12) follow the recommendations; the user can still change them before T1.
+**Status:** Built and tested 24 Dec 2026 (results in §16); waiting for the user's check by hand and commit. Agreed 24 Dec 2026. The user asked for every timing in seconds in `.env`, and for a way to see and answer paced conversations before the web chat exists (D13–D15). Q1–Q4 (D9–D12) follow the recommendations; the user can still change them before T1.
 **Time box:** Fri 25 Dec (`GAME_PLAN.md`). Cut order if behind: see §13.
 
 ## 1. Objective
@@ -206,3 +206,36 @@ The engine applies the result (state, events). These checks run **in the engine,
 ## 14. Definition of done
 
 Every acceptance criterion in §11 checked with evidence (automated or live, said which); Phase 1–2 regression green; README (new settings, the read endpoints, `advance`, the flow test), spec changes and `PROGRESS.md` updated; the user has checked it by hand. The user commits; nothing is deployed until they decide.
+
+## 15. Implementation notes (24 Dec 2026, before testing)
+
+Built as planned, with these differences, said here rather than changed silently:
+- **Feed events:** one `feed_read_done` per full read (pages, NDRs, new, total, 429s), and per tail poll only when it finds new NDRs, instead of `feed_page_read` per page. ~40 events an hour per key otherwise, with nothing in them the full-read event lacks.
+- **`new_arrival`** is set only by tail polls (new NDRs are appended at the end). An NDR a full re-read finds late was skipped by a page shift: backlog, not new (D8 said "after the first full read", which would push shift-skipped backlog ahead of everything).
+- **High value:** the pacer calls `Engine.start_at_desk` (a desk conversation with no messages, `desk_item_created {reason: high_value}`), not a separate `high_value_to_desk` event. The desk item counts as the phone's open conversation (INT-06). No `opener_paced` event: `conversation_started` with source `pacer` is the same fact.
+- **The read-back reminder** points back to the earlier message ("is the change in our last message correct? Reply yes or no"), not the change again: the change is in the read-back right above it.
+- **Read endpoints** also return `reason_code` and `language` (the simulator picks a sample of the same reason and language).
+- **`INTAKE_ENABLED` defaults to true**, so starting the laptop server reads the dev tenant's feed (~40 pages, ~1.5 min of the key's 26/min, shared with test-mode pincode checks). Set `INTAKE_ENABLED=false` in `.env` while running the model test.
+
+Tests written (run in §16): `tests/unit/test_silence.py`; additions to `test_templates.py`, `test_engine_core.py`, `tests/integration/test_api.py`, `test_health.py`; new `tests/integration/test_timers.py`, `test_feed.py`, `test_pacer.py`; `eval/run_model_test.py` scores the 21 no-reply samples; `eval/run_flow_test.py`.
+
+## 16. Test results (24 Dec 2026, evening)
+
+| Check | Result | Kind |
+|---|---|---|
+| pytest, unit + integration | **1023 passed** | automated |
+| Migration `0005` | applied to the dev database; downgrade to `0004` and upgrade again clean on `ndr_test` | automated |
+| Model test (EVAL-02) | **300/300**: re-attempt 97/97, address 55/55, prepaid 31/31, RTO 26/26, opt-out 15/15, no-promise 17/17, redirect 18/18, polite close 20/20, **no-reply 21/21**; ₹1.38 total, ₹0.0046 per conversation; p95 turn 9.8 s | live Sarvam, fake TMS |
+| Judge rehearsal (EVAL-04) | **20/20** on a new sandbox tenant | live Sarvam + real TMS |
+| Flow test (EVAL-03), 50 NDRs | **PASS**, all 9 checks: feed 40 pages / 2,000 NDRs / 0 × 429; 29 answered → 29 booked, one re-attempt each, all in the TMS; 21 silent → one reminder each, then `no_reply`, nothing written; 5 high value → desk, no message; min gap between openers 3.05 s; 0 out of priority order. ₹0.23, 398 s | live Sarvam + real TMS, throwaway tenant |
+| Feed live (criterion 5) | new tenant: full read 40 pages, 2,000 NDRs = `total`, 0 × 429, ≤ 26/min; an NDR made with `POST /v1/sandbox/ndr` found by the next tail poll as `new_arrival`, and it is the pacer's next NDR although its reason ranks last | live real TMS |
+
+Acceptance (§11): 1, 3, 8, 9 by integration tests; 2 (quiet hours) by integration tests only (not live: it was 18:00); 4, 7, 10 live as above; 5 live; 6: pace and high value live, backpressure and one-per-phone by integration tests.
+
+**Limits of the flow test, said plainly:** priority order means all 50 openers were `FUTURE_DELIVERY_REQUESTED` attempt 2 (270 of the 2,000 are), so it exercised re-attempts only: no address, prepaid, RTO or opt-out in that run ("no write after an opt-out" passed with no opt-outs). Those are covered by the model test (fake TMS) and the rehearsal (real TMS). Quiet hours were off for its server.
+
+**Found and fixed while testing:**
+- **Timer gap** (real bug): a deadline that passed between the loop's "due" query and its "next deadline" query was skipped until `TIMER_SCAN_S` (30 s). On Windows a sleep can wake ~15 ms early, so it happened often in the 0.6 s loop test. The next deadline is now measured from the due query's own `now`.
+- Test mode showed its clock in UTC; now IST.
+- A Phase 1 harness test confirmed a slot outside its own "today" window; the stricter `confirm` (D4) refused it. The test now uses the Saturday of its scenario.
+- `app.intake` imported `app.engine` as a package; now `app.engine.events` (module boundary test).

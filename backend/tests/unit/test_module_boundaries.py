@@ -43,16 +43,25 @@ ALLOWED: dict[str, set[str]] = {
     "app.engine.events": {"app.models"},
     "app.engine.engine": {"app.agent.harness", "app.agent.tools", "app.clock", "app.engine", "app.models",
                           "app.rules", "app.tms.queue"},
+    # the no-reply step (Phase 3): a seam with no I/O of its own; a voice version brings its own client
+    "app.engine.escalation": set(),
+    # the silence timer loop: finds due deadlines, calls the engine back. No messages of its own.
+    "app.engine.timers": {"app.clock", "app.models"},
+    # intake (Phase 3): reads our own key's feed and paces openers. Calls the engine back; never Sarvam.
+    "app.intake": set(),
+    "app.intake.feed": {"app.clock", "app.engine.events", "app.limiter", "app.tms.client", "app.tms.ndrs"},
+    "app.intake.pacer": {"app.clock", "app.engine.events", "app.models", "app.rules"},
     # api: HTTP adapters only. They call the engine; they never decide anything themselves.
     "app.api": set(),
     "app.api.common": {"app.engine.engine", "app.models", "app.tms.client", "app.tms.ndrs", "app.tms.pincodes",
                        "app.tms.queue", "app.tms.registry"},
     "app.api.eval": {"app.api.common", "app.tms.registry"},
-    "app.api.conversations": {"app.api.common"},
-    "app.api.test_mode": {"app.api.common", "app.clock", "app.models", "app.tms.fake", "app.tms.ndrs",
-                          "app.tms.pincodes"},
+    "app.api.conversations": {"app.api.common", "app.models"},
+    "app.api.test_mode": {"app.api.common", "app.clock", "app.engine.engine", "app.models", "app.tms.fake",
+                          "app.tms.ndrs", "app.tms.pincodes"},
     "app.main": {"app.agent.factory", "app.agent.harness", "app.api", "app.clock", "app.config", "app.db", "app.logs",
-                 "app.engine.engine", "app.tms.pincodes", "app.tms.queue", "app.tms.registry"},
+                 "app.engine.engine", "app.engine.escalation", "app.engine.timers", "app.intake", "app.rules",
+                 "app.tms.pincodes", "app.tms.queue", "app.tms.registry"},
 }
 
 

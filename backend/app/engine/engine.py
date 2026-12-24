@@ -25,6 +25,13 @@ the TMS refused at write time corrects the pincode cache at once.
 
 Desk items are, in Phase 1, the conversation's `desk` state + `desk_reason` + a
 `desk_item_created` event (the desk console reads them in a later phase).
+
+Phase 3 silence (TIME-01..05): every step that leaves the bot waiting for the customer sets
+`silence_deadline` (`rules.silence`); any other state clears it. The timer loop (`engine.timers`)
+calls `on_silence` when a deadline passes: under the lock, checked again, it sends the one reminder
+(quiet hours move it to 08:00) or runs the no-reply step (`engine.escalation`: the desk today, a
+call later). A reply after a silence handoff brings the bot back (TIME-04; no desk claims exist yet).
+Test conversations are never touched by the timer: test mode moves their clock (`advance_clock`).
 """
 
 from __future__ import annotations
@@ -33,8 +40,9 @@ import asyncio
 import logging
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -46,11 +54,14 @@ from app.agent.tools import Confirm, Desk, OptOut, Stage, StagedAddress
 from app.clock import Clock, FixedClock, SystemClock
 from app.engine import events
 from app.engine.core import ALL_REASONS, ConversationCore, ConvState, Message, NdrView, TurnOutput
+from app.engine.escalation import DeskEscalation, EscalationResult, NoReplyEscalation, SilentCase, is_silence_reason
 from app.models import Conversation, Cost, Job, Ndr
 from app.models import Message as MessageRow
 from app.models import OptOut as OptOutRow
 from app.rules import language as rules_language
+from app.rules import silence as rules_silence
 from app.rules import slots as rules_slots
+from app.rules.silence import SilenceConfig
 from app.rules.slots import SlotConfig
 from app.tms.queue import JobQueue, JobView
 
@@ -66,6 +77,7 @@ class EngineConfig:
     late_wait_s: float = 300.0  # one wait of a background settler before it checks again
     bot_reasons: tuple[str, ...] = ALL_REASONS  # BOT_REASONS: the playbooks switched on
     ops_contact: str = "support@dellivery.example"  # OPS_CONTACT: shown in the polite close
+    silence: SilenceConfig = field(default_factory=SilenceConfig)  # REMINDER_DELAY_S, HANDOFF_DELAY_S, ...
 
 
 @dataclass(frozen=True)
@@ -206,16 +218,20 @@ class Engine:
         config: EngineConfig | None = None,
         clock: Clock | None = None,
         pincodes: Any = None,
+        escalation: NoReplyEscalation | None = None,
     ):
         """`pincodes`: the TMS pincode check (`app.tms.pincodes.PincodeService`: `check(key_id, pin)`,
         `record_refusal(key_id, pin, code)`). None: addresses are read back unchecked and the
-        address write is the only check."""
+        address write is the only check. `escalation`: the no-reply step (NO_REPLY_ESCALATION)."""
         self._sm = sessionmaker
         self.queue = queue
         self.agent = agent
         self.config = config or EngineConfig()
         self.clock = clock or SystemClock()
         self.pincodes = pincodes
+        self.escalation: NoReplyEscalation = escalation or DeskEscalation()
+        # Told about every new silence deadline (the timer loop wakes early for an earlier one).
+        self.on_deadline: Callable[[datetime], None] | None = None
         self._locks: dict[str, asyncio.Lock] = {}
         self._settlers: dict[int, asyncio.Task[None]] = {}
 
@@ -252,6 +268,7 @@ class Engine:
                                 "landed": _stage_json(prior_slot) if done else None, "holding_sent": not done,
                                 "settled": "done" if done else None, "inherited": True}
             _save_state(conv, state, now)
+            self._track_silence(conv, state, now)
             s.add(conv)
             await s.flush()
             events.add(s, "conversation_started", actor="engine", at=now, ndr_pk=ndr.id, conversation_id=cid,
@@ -261,9 +278,33 @@ class Engine:
                 events.add(s, "desk_item_created", actor="engine", at=now, ndr_pk=ndr.id, conversation_id=cid,
                            data={"reason": state.desk_reason})
             await self._add_messages(s, conv, state.messages, now)
+        self._poke(conv)
         if prior is not None and not done and state.status == "confirming":
             self._settle_in_background(cid, prior.id)  # tell this customer too when the write lands
         return Reply(cid, [m.text for m in opener])
+
+    async def start_at_desk(self, ndr_pk: int, *, source: str, reason: str) -> str:
+        """A conversation that goes straight to the desk with no bot contact (INT-05: high value)."""
+        now = self.clock.now()
+        async with self._sm() as s, s.begin():
+            ndr = await s.get(Ndr, ndr_pk)
+            if ndr is None:
+                raise NdrNotFound(ndr_pk)
+            lang, _ = rules_language.initial_language(ndr.preferred_language, ndr.city,
+                                                      self.config.hindi_opener_script)
+            state = ConvState(language=lang, status="desk", desk_reason=reason)
+            cid = "c_" + uuid.uuid4().hex[:24]
+            conv = Conversation(id=cid, ndr_pk=ndr.id, tms_key_id=ndr.tms_key_id, source=source, is_eval=False,
+                                language=lang, script="latin")
+            _save_state(conv, state, now)
+            s.add(conv)
+            await s.flush()
+            events.add(s, "conversation_started", actor="engine", at=now, ndr_pk=ndr.id, conversation_id=cid,
+                       data={"source": source, "is_eval": False, "reason_code": ndr.reason_code, "language": lang,
+                             "at_desk": True})
+            events.add(s, "desk_item_created", actor="engine", at=now, ndr_pk=ndr.id, conversation_id=cid,
+                       data={"reason": reason})
+        return cid
 
     async def handle_message(self, conversation_id: str, text: str) -> Reply:
         """One customer message → the bot's replies, after everything it triggered is acted on."""
@@ -276,15 +317,83 @@ class Engine:
             n_before, prev_status = len(state.messages), state.status
             if loaded.phone_opted_out and state.status != "opted_out":
                 state.status, state.staged = "opted_out", None  # opted out in another conversation
+            resumed: tuple[tuple[str, dict[str, Any]], ...] = ()
+            if state.status == "desk" and is_silence_reason(state.desk_reason):
+                # TIME-04: they went quiet and the case went to the desk; now they wrote, so the bot takes
+                # it back (PHASE_03 D10: only silence handoffs; nobody can claim a desk item yet).
+                resumed = (("resumed_after_handoff", {"desk_reason": state.desk_reason}),)
+                state.status, state.desk_reason = "active", None
             out = await self._core(clock).handle(_view(ndr), state, text,
                                                  pincode_lookup=self._pincode_lookup(loaded.conv.tms_key_id))
             job_id, parent_id = await self._enqueue(loaded.conv, ndr, out)  # before saving: the queue is idempotent
             sent = await self._persist(conversation_id, ndr, state, n_before, clock,
-                                       turn=out, prev_status=prev_status, job_id=job_id, parent_id=parent_id)
+                                       turn=out, prev_status=prev_status, job_id=job_id, parent_id=parent_id,
+                                       also=resumed)
         if job_id is None:
             return Reply(conversation_id, sent)
         sent += await self._await_write(conversation_id, job_id, started + self.config.turn_timeout_s)
         return Reply(conversation_id, sent)
+
+    async def on_silence(self, conversation_id: str) -> list[str]:
+        """The conversation's silence deadline passed (TIME-02): the one reminder, or the no-reply step.
+
+        Called by the timer loop (and by test mode after moving a test conversation's clock). Locked and
+        checked again first, so a reply that arrived meanwhile wins. Returns the texts sent."""
+        cfg = self.config.silence
+        async with self._lock(conversation_id):
+            loaded = await self._load(conversation_id)
+            conv, ndr, state = loaded.conv, loaded.ndr, loaded.state
+            clock = self._clock_for(conv)
+            now = clock.now()
+            if conv.silence_deadline is None or conv.silence_deadline > now:
+                return []  # a reply came first, or it isn't due yet
+            if loaded.phone_opted_out or state.status != "active":
+                # Opted out (here or in another conversation on this tenant), or no longer waiting for
+                # the customer (a write is in flight, it's booked, returned or at the desk): no clock.
+                if loaded.phone_opted_out:
+                    state.status, state.staged = "opted_out", None
+                return await self._persist(conversation_id, ndr, state, len(state.messages), clock)
+            if rules_silence.due_action(conv.silence_stage, conv.reminders_sent, cfg) == rules_silence.REMIND:
+                later = rules_silence.reminder_time(now, cfg)
+                if later is not None:  # TIME-03: no reminder between 21:00 and 08:00; it waits
+                    await self._defer_reminder(conversation_id, ndr.id, later, now)
+                    return []
+                n_before = len(state.messages)
+                sent_msgs, stale = self._core(clock).reminder(_view(ndr), state)
+                also: list[tuple[str, dict[str, Any]]] = []
+                if stale is not None:
+                    also.append(("read_back_restaged", {"from": _event_stage(stale),
+                                                        "to": _event_stage(state.staged) if state.staged else None}))
+                return await self._persist(
+                    conversation_id, ndr, state, n_before, clock, reminded=True, also=tuple(also),
+                    extra_event=("reminder_sent", {"template_id": sent_msgs[0].template_id if sent_msgs else None,
+                                                   "reminder": conv.reminders_sent + 1}))
+            case = SilentCase(conversation_id=conversation_id, reason_code=ndr.reason_code, language=state.language,
+                              is_eval=conv.is_eval, customer_replied=any(m.role == "customer" for m in state.messages),
+                              staged_action=state.staged.action if state.staged else None,
+                              reminders_sent=conv.reminders_sent, now=now,
+                              quiet_now=rules_silence.is_quiet(now, cfg.quiet))
+            result = await self._escalate(case)
+            # No message to the customer (D5). A staged change stays for the desk to see; it is never written.
+            state.status, state.desk_reason = "desk", result.desk_reason
+            return await self._persist(conversation_id, ndr, state, len(state.messages), clock,
+                                       extra_event=("silence_escalated", {"kind": result.kind,
+                                                                          "desk_reason": result.desk_reason,
+                                                                          "reminders_sent": conv.reminders_sent,
+                                                                          **result.data}))
+
+    async def advance_clock(self, conversation_id: str, seconds: float) -> datetime:
+        """Test mode (PHASE_03 D6): move a test conversation's pinned "now" forward. Returns the new now.
+        The caller then runs `on_silence`, exactly as the timer would."""
+        async with self._lock(conversation_id):
+            async with self._sm() as s, s.begin():
+                conv = await s.get(Conversation, conversation_id, with_for_update=True)
+                if conv is None:
+                    raise ConversationNotFound(conversation_id)
+                if conv.clock_override is None:
+                    raise ValueError("only a test conversation has a clock to move")
+                conv.clock_override = conv.clock_override + timedelta(seconds=seconds)
+                return conv.clock_override
 
     async def recover(self) -> None:
         """At startup: conversations whose write was in flight get a background settler."""
@@ -416,6 +525,38 @@ class Engine:
         except Exception:
             log.exception("settling job %s of conversation %s failed", job_id, cid)
 
+    # --- silence helpers (Phase 3) ------------------------------------------------------------
+
+    def _track_silence(self, conv: Conversation, state: ConvState, now: datetime) -> None:
+        """TIME-01: the bot spoke last and waits for the customer -> (re)start the clock; else no clock."""
+        if state.status == "active" and state.messages and state.messages[-1].role == "bot":
+            conv.silence_deadline, conv.silence_stage = rules_silence.next_deadline(
+                now, conv.reminders_sent or 0, self.config.silence)
+        else:
+            conv.silence_deadline, conv.silence_stage = None, None
+
+    def _poke(self, conv: Conversation) -> None:
+        """Tell the timer loop about a new deadline (test conversations are never timed: D6)."""
+        if conv.silence_deadline is not None and conv.source != "test" and self.on_deadline is not None:
+            self.on_deadline(conv.silence_deadline)
+
+    async def _defer_reminder(self, cid: str, ndr_pk: int, until: datetime, now: datetime) -> None:
+        async with self._sm() as s, s.begin():
+            conv = await s.get(Conversation, cid, with_for_update=True)
+            assert conv is not None
+            conv.silence_deadline = until
+            events.add(s, "reminder_deferred", actor="engine", at=now, ndr_pk=ndr_pk, conversation_id=cid,
+                       data={"until": until.isoformat(), "why": "quiet_hours"})
+        self._poke(conv)
+
+    async def _escalate(self, case: SilentCase) -> EscalationResult:
+        try:
+            return await self.escalation.escalate(case)
+        except Exception:  # noqa: BLE001 - the case must still reach a person
+            log.exception("no-reply step %s failed for conversation %s; handing to the desk",
+                          getattr(self.escalation, "name", "?"), case.conversation_id)
+            return await DeskEscalation().escalate(case)
+
     # --- helpers ---------------------------------------------------------------------------
 
     def _lock(self, cid: str) -> asyncio.Lock:
@@ -483,8 +624,13 @@ class Engine:
                        turn: TurnOutput | None = None, prev_status: str | None = None, job_id: int | None = None,
                        parent_id: int | None = None,
                        booking: dict[str, Any] | None = None, extra_event: tuple[str, dict[str, Any]] | None = None,
-                       record_tms_opt_out: bool = False) -> list[str]:
-        """Save one step (a turn or a write result) in one short transaction. Returns the texts to send."""
+                       record_tms_opt_out: bool = False, reminded: bool = False,
+                       also: tuple[tuple[str, dict[str, Any]], ...] = ()) -> list[str]:
+        """Save one step (a turn, a write result, a reminder, the no-reply step) in one short transaction,
+        with the silence clock (TIME-01). Returns the texts to send.
+
+        `reminded`: this step is the reminder: counted once and for all, in the same transaction as the
+        message, so a restart can't send it twice. `also`: more events for the timeline."""
         now = clock.now()
         effect = turn.effect if turn else None
         async with self._sm() as s, s.begin():
@@ -537,14 +683,20 @@ class Engine:
                                   "tokens_in": a.usage.prompt_tokens, "tokens_cached": a.usage.cached_tokens,
                                   "tokens_out": a.usage.completion_tokens, "cost_inr": str(a.cost_inr)},
                    actor="agent")
+            for extra in also:
+                ev(*extra)
             if extra_event is not None:
                 ev(*extra_event)
                 if state.status == "desk" and (extra_event[1].get("error") or extra_event[1].get("desk_reason")):
                     ev("desk_item_created", {"reason": state.desk_reason, "job_id": extra_event[1].get("job_id")})
             if booking is not None:
                 conv.booking = booking
+            if reminded:
+                conv.reminders_sent = (conv.reminders_sent or 0) + 1
             _save_state(conv, state, now)
+            self._track_silence(conv, state, now)
             await self._add_messages(s, conv, [m for m in new if m.role == "bot"], now)
+        self._poke(conv)
         return [m.text for m in new if m.role == "bot"]
 
     async def _add_messages(self, s: AsyncSession, conv: Conversation, msgs: list[Message], now: datetime) -> None:

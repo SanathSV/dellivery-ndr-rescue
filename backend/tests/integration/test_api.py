@@ -52,9 +52,11 @@ def db_url(migrated_db_url):
 
 
 def make_client(db_url: str, fake: FakeTms, llm: FakeLlm, *, eval_on: bool = True, test_on: bool = False,
-                own_key: str | None = OUR_KEY) -> TestClient:
+                own_key: str | None = OUR_KEY, internal_on: bool = True, **extra) -> TestClient:
+    # The feed reader and the pacer stay off here: they would read the fake's feed and add TMS calls.
     settings = Settings(database_url=db_url, tms_base_url="https://fake.tms", tms_api_key=own_key,
-                        eval_hooks_enabled=eval_on, test_mode_enabled=test_on, turn_timeout_s=10)
+                        eval_hooks_enabled=eval_on, test_mode_enabled=test_on, internal_api_enabled=internal_on,
+                        intake_enabled=False, pacer_enabled=False, turn_timeout_s=10, **extra)
     app = create_app(settings, agent=Agent(llm), tms_transport=fake.transport(), clock=FixedClock(NOW))
     return TestClient(app)
 
@@ -231,3 +233,68 @@ def test_test_mode_rejects_a_bad_today(db_url):
     with make_client(db_url, judge_tms(), FakeLlm(), eval_on=False, test_on=True) as c:
         r = c.post("/api/test/conversations", json={"case": {"today": "next week"}})
     assert r.status_code == 422 and set(r.json()) == {"error"}
+
+
+# --- Phase 3: the internal API flag, the read endpoints, the test clock (PHASE_03 D6, D14, D15) ---
+
+
+def test_internal_api_off_means_404_but_test_conversations_can_still_be_answered(db_url):
+    fake = FakeTms(api_key=OUR_KEY, clock=FixedClock(NOW))
+    fake.add_ndr(ndr(4))
+    with make_client(db_url, fake, FakeLlm(said("Which day suits you?")), eval_on=False, test_on=True,
+                     internal_on=False) as c:
+        assert c.post("/api/conversations", json={"awb": "DLVA000004"}).status_code == 404
+        assert c.get("/api/conversations").status_code in (404, 405)
+        assert c.get("/api/conversations/c_any").status_code in (404, 405)
+        cid = c.post("/api/test/conversations", json={"case": {}}).json()["conversation_id"]
+        assert c.post(f"/api/conversations/{cid}/messages", json={"text": "hi"}).status_code == 200
+    assert fake.calls == []  # nothing reached our tenant
+
+
+def test_internal_api_and_test_mode_both_off_is_404(db_url):
+    with make_client(db_url, judge_tms(), FakeLlm(), test_on=False, internal_on=False) as c:
+        assert c.post("/api/conversations/c1/messages", json={"text": "hi"}).status_code == 404
+        # the eval hooks are not affected
+        assert c.post("/api/eval/conversations", json={"awb": "DLVA000001", "tms_api_key": JUDGE_KEY}).status_code == 200
+
+
+def test_the_read_endpoints_show_a_conversation_and_find_it_by_awb(db_url):
+    fake = FakeTms(api_key=OUR_KEY, clock=FixedClock(NOW))
+    fake.add_ndr(ndr(5))
+    with make_client(db_url, fake, FakeLlm(said("Which day suits you?")), eval_on=True) as c:
+        cid = c.post("/api/conversations", json={"awb": "DLVA000005"}).json()["conversation_id"]
+        c.post(f"/api/conversations/{cid}/messages", json={"text": "hello"})
+        found = c.get("/api/conversations", params={"awb": "DLVA000005"}).json()["conversations"]
+        one = c.get(f"/api/conversations/{cid}").json()
+    assert [f["conversation_id"] for f in found] == [cid] and found[0]["source"] == "http"
+    assert one["awb"] == "DLVA000005" and one["state"] == "active" and one["reminders_sent"] == 0
+    assert one["silence_deadline"] is not None and one["silence_stage"] == "waiting"
+    assert [(m["direction"], m["sender"]) for m in one["messages"]] == [("out", "bot"), ("in", "customer"), ("out", "bot")]
+    assert one["messages"][0]["template_id"] == "opener.CUSTOMER_NOT_REACHABLE.en"
+
+
+def test_eval_conversations_are_not_readable_on_the_internal_api(db_url):
+    with make_client(db_url, judge_tms(), FakeLlm()) as c:
+        cid = c.post("/api/eval/conversations", json={"awb": "DLVA000001", "tms_api_key": JUDGE_KEY}).json()[
+            "conversation_id"]
+        assert c.get(f"/api/conversations/{cid}").status_code == 404
+        assert c.get("/api/conversations").json()["conversations"] == []
+
+
+def test_test_mode_advance_runs_one_reminder_then_the_desk(db_url):
+    with make_client(db_url, judge_tms(), FakeLlm(), eval_on=False, test_on=True) as c:
+        cid = c.post("/api/test/conversations", json={"case": {"language": "hinglish"}}).json()["conversation_id"]
+        s = c.get(f"/api/test/conversations/{cid}").json()
+        assert s["now"] == "2026-12-22T10:00:00+05:30" and s["silence_stage"] == "waiting"
+        early = c.post(f"/api/test/conversations/{cid}/advance", json={"seconds": 60}).json()
+        first = c.post(f"/api/test/conversations/{cid}/advance", json={"seconds": 2700}).json()
+        second = c.post(f"/api/test/conversations/{cid}/advance", json={"seconds": 2701}).json()
+        calls = c.get(f"/api/test/conversations/{cid}/tms-calls").json()["calls"]
+        bad = c.post(f"/api/test/conversations/{cid}/advance", json={"seconds": 0})
+        unknown = c.post("/api/test/conversations/c_nope/advance", json={"seconds": 5})
+    assert early["messages"] == [] and early["state"] == "active"
+    assert [m["template_id"] for m in first["messages"]] == ["reminder.CUSTOMER_NOT_REACHABLE.hinglish"]
+    assert first["reminders_sent"] == 1 and first["silence_stage"] == "reminded"
+    assert second["messages"] == [] and (second["state"], second["desk_reason"]) == ("desk", "no_reply")
+    assert second["silence_deadline"] is None and second["now"].startswith("2026-12-22T11:31")
+    assert calls == [] and bad.status_code == 422 and unknown.status_code == 404

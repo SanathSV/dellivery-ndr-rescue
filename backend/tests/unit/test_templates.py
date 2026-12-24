@@ -164,3 +164,40 @@ def test_the_ops_contact_is_a_setting_with_a_placeholder_default(monkeypatch):
     assert Settings(_env_file=None).ops_contact == "support@dellivery.example"
     monkeypatch.setenv("OPS_CONTACT", "help@example.org")
     assert Settings(_env_file=None).ops_contact == "help@example.org"
+
+
+# --- Phase 3: the one reminder (PHASE_03 D3) ----------------------------------------------------
+
+REMINDERS = [t for t in m.TEMPLATES if t.startswith("reminder.")]
+
+
+def test_every_reason_has_its_own_reminder_plus_readback_and_general(ndr_events):
+    reasons = {e["reason_code"] for e in ndr_events}
+    assert reasons <= set(m.REMINDER_REASONS)
+    assert set(REMINDERS) == {f"reminder.{r}" for r in m.REMINDER_REASONS} | {"reminder.readback", "reminder.general"}
+
+
+@pytest.mark.parametrize("lang", m.LANGUAGES)
+def test_reminders_tell_the_customer_about_stop_and_never_use_the_name(lang):
+    for t in REMINDERS:
+        assert "STOP" in m.TEMPLATES[t][lang], (t, lang)
+        assert "name" not in m.fields_of(t, lang), (t, lang)
+
+
+def test_reminders_only_need_what_core_fills():
+    for t in REMINDERS:
+        for lang in m.LANGUAGES:
+            assert m.fields_of(t, lang) <= {"brand", "item", "last_day"}, (t, lang)
+
+
+def test_the_readback_reminder_asks_for_a_yes_or_no():
+    words = {"en": "yes or no", "hinglish": "Haan ya nahi", "hi": "हाँ या नहीं", "ta": "ஆம் அல்லது இல்லை"}
+    for lang in m.LANGUAGES:
+        assert words[lang] in m.TEMPLATES["reminder.readback"][lang], lang
+
+
+def test_a_yes_after_the_readback_reminder_still_confirms():
+    from app.agent.harness import READBACK_TEMPLATES
+
+    assert all(f"reminder.readback.{lang}".startswith(READBACK_TEMPLATES) for lang in m.LANGUAGES)
+    assert not "reminder.general.en".startswith(READBACK_TEMPLATES)

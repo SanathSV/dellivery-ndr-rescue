@@ -63,6 +63,30 @@ class Settings(BaseSettings):
     def bot_reason_list(self) -> tuple[str, ...]:
         return tuple(r.strip().upper() for r in self.bot_reasons.split(",") if r.strip())
 
+    # --- Phase 3: silence timers (TIME-01..05). Every timing is in SECONDS (PHASE_03 D1), so a test
+    # can run the whole flow in under a minute (e.g. REMINDER_DELAY_S=20, HANDOFF_DELAY_S=20).
+    reminder_delay_s: float = 2700.0  # the customer's silence before the one reminder (45 min)
+    handoff_delay_s: float = 2700.0  # silence after the reminder before the no-reply step (45 min)
+    max_reminders: int = 1  # Ritu: "One reminder. Then it comes to my team. We don't spam."
+    timer_scan_s: float = 30.0  # the longest the timer loop sleeps; it wakes at the earliest deadline
+    # IST, "HH:MM-HH:MM". Reminders and paced openers wait until it ends; a desk handoff never waits.
+    # Empty = no quiet hours.
+    quiet_hours: str = "21:00-08:00"
+    no_reply_escalation: str = "desk"  # what happens after the reminder: desk today, voice later (Phase 7)
+
+    # --- Phase 3: reading the NDR feed of our own key (INT-01, INT-02) and paced openers (INT-03..06)
+    intake_enabled: bool = True  # full read at startup, then tail polls
+    poll_interval_s: float = 60.0  # tail poll of the feed's last pages
+    full_read_interval_s: float = 3600.0  # a full re-read catches NDRs a page shift skipped
+    feed_per_page: int = 50
+    pacer_enabled: bool = False  # off until customers have a way to answer (Phase 4 web chat, D9)
+    pacer_interval_s: float = 3.0  # one opener every 3 s = 20 a minute
+    pacer_max_queue: int = 50  # pause openers while our key has more queued writes than this
+    pacer_max_openers: int = 0  # stop after this many openers; 0 = no cap
+    high_value_threshold: float = 1500.0  # COD at or above this goes to the desk, no bot contact (INT-05)
+
+    # /api/conversations (start, message, read): off on EC2 until the Phase 4 console has a login (D15).
+    internal_api_enabled: bool = False
     eval_hooks_enabled: bool = False
     test_mode_enabled: bool = False
 

@@ -1,4 +1,4 @@
-"""Fixed bot messages (CONV-04), Phase 1 and Phase 2 sets, in en / hi / hinglish / ta.
+"""Fixed bot messages (CONV-04), Phase 1, 2 and 3 sets, in en / hi / hinglish / ta.
 
 Code fills every value ({name}, {brand}, {item}, {amount}, dates, {address_text},
 {payment_link}, {pincode}, {ops_contact}). The model never writes these. Template ids look like "readback.reattempt.ta" and are
@@ -423,7 +423,149 @@ TEMPLATES: dict[str, dict[str, str]] = {
             "({last_day} வரை) என்று சொல்லுங்கள்; வேண்டாமென்றால் விற்பனையாளரிடம் திருப்பி அனுப்புவோம்."
         ),
     },
+    # --- Phase 3 (PHASE_03 D3): the one reminder after silence. No name; the STOP line; the last
+    # bookable day is computed when the reminder is sent (the window moves overnight).
+    "reminder.CUSTOMER_NOT_REACHABLE": {
+        "en": (
+            "A quick reminder from Dellivery about your {brand} order ({item}). When should our courier "
+            "try again? Tell us a day (up to {last_day}) and morning, afternoon or evening. Reply STOP to opt out."
+        ),
+        "hinglish": (
+            "Dellivery se ek reminder: aapka {brand} order ({item}). Courier dobara kab aaye? Din batayein "
+            "({last_day} tak) aur subah, dopahar ya shaam. Messages band karne ke liye STOP likhein."
+        ),
+        "hi": (
+            "Dellivery की ओर से याद दिला रहे हैं: आपका {brand} ऑर्डर ({item})। कूरियर दोबारा कब आए? दिन बताइए "
+            "({last_day} तक) और सुबह, दोपहर या शाम। संदेश बंद करने के लिए STOP लिखें।"
+        ),
+        "ta": (
+            "Dellivery-இலிருந்து ஒரு நினைவூட்டல்: உங்கள் {brand} ஆர்டர் ({item}). கூரியர் மீண்டும் எப்போது "
+            "வரலாம்? எந்த நாள் ({last_day} வரை), காலை, மதியம் அல்லது மாலை என்று சொல்லுங்கள். செய்திகளை "
+            "நிறுத்த STOP என்று அனுப்புங்கள்."
+        ),
+    },
+    "reminder.FUTURE_DELIVERY_REQUESTED": {
+        "en": (
+            "A quick reminder from Dellivery about your {brand} order ({item}). Which day suits you "
+            "(up to {last_day}): morning, afternoon or evening? Reply STOP to opt out."
+        ),
+        "hinglish": (
+            "Dellivery se ek reminder: aapka {brand} order ({item}). Kaunsa din theek rahega ({last_day} tak): "
+            "subah, dopahar ya shaam? Messages band karne ke liye STOP likhein."
+        ),
+        "hi": (
+            "Dellivery की ओर से याद दिला रहे हैं: आपका {brand} ऑर्डर ({item})। कौन सा दिन ठीक रहेगा "
+            "({last_day} तक): सुबह, दोपहर या शाम? संदेश बंद करने के लिए STOP लिखें।"
+        ),
+        "ta": (
+            "Dellivery-இலிருந்து ஒரு நினைவூட்டல்: உங்கள் {brand} ஆர்டர் ({item}). எந்த நாள் ({last_day} "
+            "வரை) வசதி: காலை, மதியம் அல்லது மாலை? செய்திகளை நிறுத்த STOP என்று அனுப்புங்கள்."
+        ),
+    },
+    "reminder.ADDRESS_ISSUE": {
+        "en": (
+            "A quick reminder from Dellivery about your {brand} order ({item}). Our courier still needs your "
+            "address: please send your house or flat number, a landmark and the pincode. Reply STOP to opt out."
+        ),
+        "hinglish": (
+            "Dellivery se ek reminder: aapka {brand} order ({item}). Courier ko abhi bhi aapka address chahiye: "
+            "kripya ghar ya flat number, koi landmark aur pincode bhejiye. Messages band karne ke liye STOP likhein."
+        ),
+        "hi": (
+            "Dellivery की ओर से याद दिला रहे हैं: आपका {brand} ऑर्डर ({item})। कूरियर को अभी भी आपका पता "
+            "चाहिए: कृपया मकान या फ़्लैट नंबर, कोई लैंडमार्क और पिनकोड भेजिए। संदेश बंद करने के लिए STOP लिखें।"
+        ),
+        "ta": (
+            "Dellivery-இலிருந்து ஒரு நினைவூட்டல்: உங்கள் {brand} ஆர்டர் ({item}). கூரியருக்கு இன்னும் உங்கள் "
+            "முகவரி தேவை: வீடு அல்லது பிளாட் எண், அருகிலுள்ள அடையாளம் மற்றும் பின்கோடை அனுப்புங்கள். "
+            "செய்திகளை நிறுத்த STOP என்று அனுப்புங்கள்."
+        ),
+    },
+    "reminder.COD_NOT_READY": {
+        "en": (
+            "A quick reminder from Dellivery about your {brand} order ({item}). You can pay online with a "
+            "link we send you, or tell us a day (up to {last_day}) when the cash will be ready. Reply STOP to opt out."
+        ),
+        "hinglish": (
+            "Dellivery se ek reminder: aapka {brand} order ({item}). Aap hamare bheje link se online pay kar "
+            "sakte hain, ya woh din batayein ({last_day} tak) jab cash tayyar hoga. Messages band karne ke "
+            "liye STOP likhein."
+        ),
+        "hi": (
+            "Dellivery की ओर से याद दिला रहे हैं: आपका {brand} ऑर्डर ({item})। आप हमारे भेजे लिंक से ऑनलाइन "
+            "भुगतान कर सकते हैं, या वह दिन बताइए ({last_day} तक) जब नकद तैयार होगा। संदेश बंद करने के लिए STOP लिखें।"
+        ),
+        "ta": (
+            "Dellivery-இலிருந்து ஒரு நினைவூட்டல்: உங்கள் {brand} ஆர்டர் ({item}). நாங்கள் அனுப்பும் இணைப்பில் "
+            "ஆன்லைனில் செலுத்தலாம், அல்லது பணம் தயாராக இருக்கும் நாளை ({last_day} வரை) சொல்லுங்கள். "
+            "செய்திகளை நிறுத்த STOP என்று அனுப்புங்கள்."
+        ),
+    },
+    "reminder.CUSTOMER_REFUSED": {
+        "en": (
+            "A quick reminder from Dellivery about your {brand} order ({item}). Do you still want it? If yes, "
+            "tell us a day (up to {last_day}); if not, we'll return it to the seller. Reply STOP to opt out."
+        ),
+        "hinglish": (
+            "Dellivery se ek reminder: aapka {brand} order ({item}). Kya aapko yeh order abhi bhi chahiye? Agar "
+            "haan, to din batayein ({last_day} tak); agar nahi, to hum ise seller ko wapas bhej denge. Messages "
+            "band karne ke liye STOP likhein."
+        ),
+        "hi": (
+            "Dellivery की ओर से याद दिला रहे हैं: आपका {brand} ऑर्डर ({item})। क्या आपको यह ऑर्डर अब भी चाहिए? "
+            "अगर हाँ, तो दिन बताइए ({last_day} तक); अगर नहीं, तो हम इसे विक्रेता को वापस भेज देंगे। संदेश बंद "
+            "करने के लिए STOP लिखें।"
+        ),
+        "ta": (
+            "Dellivery-இலிருந்து ஒரு நினைவூட்டல்: உங்கள் {brand} ஆர்டர் ({item}). இந்த ஆர்டர் இன்னும் "
+            "வேண்டுமா? வேண்டுமென்றால் எந்த நாள் ({last_day} வரை) என்று சொல்லுங்கள்; வேண்டாமென்றால் "
+            "விற்பனையாளரிடம் திருப்பி அனுப்புவோம். செய்திகளை நிறுத்த STOP என்று அனுப்புங்கள்."
+        ),
+    },
+    # A read-back is waiting for a yes. The agent treats this like the read-back itself, so a "yes"
+    # after it confirms (harness.TurnInput.last_bot_was_readback).
+    "reminder.readback": {
+        "en": (
+            "A quick reminder from Dellivery about your {brand} order: is the change in our last message "
+            "correct? Reply yes or no. Reply STOP to opt out."
+        ),
+        "hinglish": (
+            "Dellivery se ek reminder, aapke {brand} order ke baare mein: kya hamare pichhle message wala "
+            "badlav sahi hai? Haan ya nahi likhein. Messages band karne ke liye STOP likhein."
+        ),
+        "hi": (
+            "Dellivery की ओर से याद दिला रहे हैं, आपके {brand} ऑर्डर के बारे में: क्या हमारे पिछले संदेश वाला "
+            "बदलाव सही है? हाँ या नहीं लिखें। संदेश बंद करने के लिए STOP लिखें।"
+        ),
+        "ta": (
+            "Dellivery-இலிருந்து ஒரு நினைவூட்டல், உங்கள் {brand} ஆர்டர் பற்றி: எங்கள் கடைசி செய்தியில் உள்ள "
+            "மாற்றம் சரியா? ஆம் அல்லது இல்லை என்று பதில் அனுப்புங்கள். செய்திகளை நிறுத்த STOP என்று அனுப்புங்கள்."
+        ),
+    },
+    # The customer wrote earlier, then went quiet mid-chat (the bot's last question was its own).
+    "reminder.general": {
+        "en": (
+            "A quick reminder from Dellivery about your {brand} order ({item}): we're waiting for your reply "
+            "to our last message. Reply STOP to opt out."
+        ),
+        "hinglish": (
+            "Dellivery se ek reminder: aapka {brand} order ({item}). Hum aapke jawab ka intezaar kar rahe hain. "
+            "Messages band karne ke liye STOP likhein."
+        ),
+        "hi": (
+            "Dellivery की ओर से याद दिला रहे हैं: आपका {brand} ऑर्डर ({item})। हम आपके जवाब का इंतज़ार कर रहे "
+            "हैं। संदेश बंद करने के लिए STOP लिखें।"
+        ),
+        "ta": (
+            "Dellivery-இலிருந்து ஒரு நினைவூட்டல்: உங்கள் {brand} ஆர்டர் ({item}). எங்கள் கடைசி செய்திக்கு "
+            "உங்கள் பதிலுக்காகக் காத்திருக்கிறோம். செய்திகளை நிறுத்த STOP என்று அனுப்புங்கள்."
+        ),
+    },
 }
+
+# Reasons with their own reminder; any other reason gets reminder.general.
+REMINDER_REASONS = ("CUSTOMER_NOT_REACHABLE", "FUTURE_DELIVERY_REQUESTED", "ADDRESS_ISSUE", "COD_NOT_READY",
+                    "CUSTOMER_REFUSED")
 
 # --- Dates and slots in each language ----------------------------------------
 

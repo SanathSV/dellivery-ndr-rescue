@@ -7,6 +7,10 @@ touching the real sandbox, and then read exactly which TMS calls the bot made.
 Pincode checks are the one exception (PHASE_02 D7): the fake forwards them to the real TMS
 through our own key (read-only, cached, within that key's 26/min), so serviceability is the
 TMS's own list. Without our own key it uses an offline table.
+
+Silence (Phase 3, D6): the timer loop never touches test conversations. `POST .../advance` moves a
+test conversation's clock (and its fake TMS's) forward and runs the same silence check the timer
+would, so "one reminder, then the desk" takes milliseconds instead of 90 minutes.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from sqlalchemy import func, select
 
 from app.api.common import error, messages, services
 from app.clock import IST, FixedClock, to_ist
+from app.engine.engine import ConversationNotFound
 from app.models import Conversation, Cost, Message
 from app.tms.fake import FakeTms, PincodeTable
 from app.tms.ndrs import upsert_ndr
@@ -44,6 +49,10 @@ class Case(BaseModel):
 
 class StartTest(BaseModel):
     case: Case
+
+
+class Advance(BaseModel):
+    seconds: float = Field(gt=0, le=86_400)
 
 
 def _today(value: str | None) -> datetime | None:
@@ -106,8 +115,45 @@ async def summary(conversation_id: str, request: Request) -> Any:
             .where(Cost.conversation_id == conversation_id, Cost.kind == "model"))).one()
     return {"conversation_id": conversation_id, "state": conv.state, "outcome": conv.outcome,
             "desk_reason": conv.desk_reason, "language": conv.language,
-            "model_turns": turns, "cost_inr": float(cost),
+            "model_turns": turns, "cost_inr": float(cost), **_clock(conv),
             "messages": [{"direction": m.direction, "text": m.text, "template_id": m.template_id} for m in rows]}
+
+
+def _clock(conv: Conversation) -> dict[str, Any]:
+    """The conversation's pinned "now" and its silence clock, in IST (the database returns UTC)."""
+    return {"now": to_ist(conv.clock_override).isoformat() if conv.clock_override else None,
+            "silence_deadline": to_ist(conv.silence_deadline).isoformat() if conv.silence_deadline else None,
+            "silence_stage": conv.silence_stage, "reminders_sent": conv.reminders_sent}
+
+
+@router.post("/conversations/{conversation_id}/advance")
+async def advance(conversation_id: str, body: Advance, request: Request) -> Any:
+    """Move this test conversation's "now" forward by `seconds`, then do what the timer would do.
+
+    Returns only the messages this advance sent. It acts once: to reach the next step, read
+    `silence_deadline` and advance again (deadline - now + 1 s)."""
+    svc = services(request)
+    fake = svc.test_tms.get(conversation_id)
+    if fake is None:
+        return error(404, "unknown test conversation")
+    if svc.engine is None:
+        return error(503, "the agent is not configured (SARVAM_API_KEY is not set)")
+    async with svc.sessionmaker() as s:
+        last_id = await s.scalar(select(func.max(Message.id)).where(Message.conversation_id == conversation_id)) or 0
+    try:
+        await svc.engine.advance_clock(conversation_id, body.seconds)
+    except ConversationNotFound:
+        return error(404, "unknown test conversation")
+    if isinstance(fake.clock, FixedClock):
+        fake.clock.advance(seconds=body.seconds)  # the fake TMS's "today" moves with the conversation
+    await svc.engine.on_silence(conversation_id)
+    async with svc.sessionmaker() as s:
+        conv = await s.get(Conversation, conversation_id)
+        sent = (await s.scalars(select(Message).where(Message.conversation_id == conversation_id,
+                                                      Message.id > last_id, Message.direction == "out")
+                                .order_by(Message.id))).all()
+    return {"conversation_id": conversation_id, "state": conv.state, "desk_reason": conv.desk_reason, **_clock(conv),
+            "messages": [{"text": m.text, "template_id": m.template_id} for m in sent]}
 
 
 @router.get("/conversations/{conversation_id}/tms-calls")

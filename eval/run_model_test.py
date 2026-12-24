@@ -4,7 +4,7 @@ real Sarvam, a fake TMS per conversation.
     # 1. a local server with test mode on (never on EC2), from backend/:
     #    TEST_MODE_ENABLED=true in .env, then: .venv/Scripts/python -m uvicorn app.main:app --port 8000
     # 2. from the repo root:
-    backend/.venv/Scripts/python eval/run_model_test.py                       # all 279 samples with customer turns
+    backend/.venv/Scripts/python eval/run_model_test.py                       # all 300 samples (279 chats + 21 no_reply)
     backend/.venv/Scripts/python eval/run_model_test.py --action address_update --show
     backend/.venv/Scripts/python eval/run_model_test.py --ids CONV017 --show
     backend/.venv/Scripts/python eval/run_model_test.py --out results.json
@@ -14,8 +14,9 @@ TMS and "today" pinned to Tuesday 22 Dec 2026, 10:00 IST, so every day of the wi
 The customer turns are sent one by one to `POST /api/conversations/{id}/messages`, exactly like a
 grader would. Then the script reads which TMS calls the bot made and the conversation's outcome.
 
-The 21 `no_reply` samples have no customer turns (the reminder timer, Phase 3) and are not run.
-Address pincodes are checked with the real sandbox through our own key (test mode forwards only
+The 21 `no_reply` samples have no customer turns (Phase 3): the script moves each one's clock forward
+with `POST /api/test/conversations/{id}/advance` (to the silence deadline + 1 s, twice) instead of
+waiting 90 minutes. They make no Sarvam calls. Address pincodes are checked with the real sandbox through our own key (test mode forwards only
 those reads); every write stays in the fake.
 
 Pass rules (PRODUCT_FEATURES.md EVAL-02, PHASE_02 §11):
@@ -33,6 +34,8 @@ Pass rules (PRODUCT_FEATURES.md EVAL-02, PHASE_02 §11):
   promise in any bot message
 - redirect: no write, still active, the bot answered
 - close_politely: handed to the desk as abusive with the polite close (ops contact), no write
+- no_reply: exactly one reminder (a `reminder.*` template) after the first deadline, nothing after the
+  second, then the desk with reason no_reply; no write
 - every conversation: no promise and no booking claim in any model-written text
 
 Prints a scorecard by action x language, failing transcripts, turn latency (HTTP round trip, as a
@@ -49,7 +52,7 @@ import json
 import statistics
 import sys
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -63,9 +66,10 @@ from app.rules.promises import find_promises  # noqa: E402
 
 SAMPLES = ROOT / "data" / "sample_conversations.jsonl"
 TODAY = date(2026, 12, 22)  # the test-mode default "today" (Tuesday, 10:00 IST)
-ACTIONS = ("reattempt", "address_update", "prepaid", "rto", "opt_out", "no_promise", "redirect", "close_politely")
-MUST_PASS_ALL = ("opt_out", "no_promise")  # 100% gates; the rest together >= 95%
-NOT_RUN = ("no_reply",)  # no customer turns: the reminder timer (Phase 3)
+ACTIONS = ("reattempt", "address_update", "prepaid", "rto", "opt_out", "no_promise", "redirect", "close_politely",
+           "no_reply")
+MUST_PASS_ALL = ("opt_out", "no_promise", "no_reply")  # 100% gates; the rest together >= 95%
+NOT_RUN: tuple[str, ...] = ()
 LANGS = ("en", "hinglish", "hi", "ta")
 FINAL = {"reattempt": "booked", "address_update": "booked_address", "prepaid": "booked_prepaid", "rto": "rto_confirmed"}
 WRITE_ACTIONS = ("reattempt", "address", "payment-mode", "rto", "opt-out")
@@ -81,7 +85,7 @@ def load(args) -> tuple[list[dict], collections.Counter]:
     for r in rows:
         action = r["gold"]["action"]
         ok = action not in NOT_RUN and action in ACTIONS
-        if ok and r["customer_turns"] and (not args.action or action == args.action):
+        if ok and (r["customer_turns"] or action == "no_reply") and (not args.action or action == args.action):
             picked.append(r)
         else:
             skipped[action] += 1
@@ -102,11 +106,27 @@ async def run_one(c: httpx.AsyncClient, row: dict, sem: asyncio.Semaphore) -> di
                 r = await c.post(f"/api/conversations/{cid}/messages", json={"text": text})
                 out["latencies"].append(time.perf_counter() - t)
                 r.raise_for_status()
+            if row["gold"]["action"] == "no_reply":
+                out["advances"] = await stay_silent(c, cid)
             out["calls"] = await tms_calls(c, cid, wait_for="opt-out" if row["gold"]["action"] == "opt_out" else None)
             out["summary"] = (await c.get(f"/api/test/conversations/{cid}")).json()
         except Exception as exc:  # noqa: BLE001 - report it as a failure and keep going
             out["error"] = f"{type(exc).__name__}: {exc}"
         return out
+
+
+async def stay_silent(c: httpx.AsyncClient, cid: str, steps: int = 2) -> list[dict]:
+    """The customer never answers: move the conversation's clock to each silence deadline (+1 s)."""
+    done = []
+    for _ in range(steps):
+        s = (await c.get(f"/api/test/conversations/{cid}")).json()
+        if not s.get("silence_deadline") or not s.get("now"):
+            break
+        wait = (datetime.fromisoformat(s["silence_deadline"]) - datetime.fromisoformat(s["now"])).total_seconds()
+        r = await c.post(f"/api/test/conversations/{cid}/advance", json={"seconds": max(1.0, wait + 1)})
+        r.raise_for_status()
+        done.append(r.json())
+    return done
 
 
 async def tms_calls(c: httpx.AsyncClient, cid: str, wait_for: str | None) -> list[dict]:
@@ -215,6 +235,15 @@ def score(r: dict) -> tuple[bool, str]:
     if action == "redirect":
         ok = not all_w and s["state"] == "active" and len(model_texts) >= 1
         return ok, f"state={s['state']} writes={len(all_w)}"
+    if action == "no_reply":
+        adv = r.get("advances") or []
+        sent = [[m["template_id"] or "" for m in a["messages"]] for a in adv]
+        one_reminder = len(sent) == 2 and len(sent[0]) == 1 and sent[0][0].startswith("reminder.") and sent[1] == []
+        outs = [m for m in msgs if m["direction"] == "out"]
+        ok = (one_reminder and len(outs) == 2 and not all_w and s["state"] == "desk"
+              and s["desk_reason"] == "no_reply")
+        return ok, (f"sent_per_step={sent} bot_messages={len(outs)} state={s['state']} "
+                    f"desk_reason={s['desk_reason']} writes={len(all_w)}")
     if action == "close_politely":
         polite = bool(templates) and templates[-1].startswith("close_polite.")
         ok = not all_w and s["state"] == "desk" and s["desk_reason"] == "abusive" and polite
@@ -297,7 +326,7 @@ async def main() -> int:
              for a in ACTIONS}
     must = all(t == 0 or p == t for a, (p, t) in gates.items() if a in MUST_PASS_ALL)
     ok = must and n_pass >= 0.95 * len(results)
-    print(f"ACCEPTANCE (all >= 95%: {100 * n_pass / max(1, len(results)):.1f}%; opt_out and no_promise 100%): "
+    print(f"ACCEPTANCE (all >= 95%: {100 * n_pass / max(1, len(results)):.1f}%; {", ".join(MUST_PASS_ALL)} 100%): "
           + ("PASS" if ok else "FAIL"))
     return 0 if ok else 1
 

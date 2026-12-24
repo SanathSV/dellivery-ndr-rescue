@@ -24,9 +24,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 
-from app.agent.harness import Agent, HistoryItem, TurnInput, TurnResult
+from app.agent.harness import Agent, HistoryItem, TurnInput, TurnResult, readback
 from app.agent.prompt import Facts
-from app.agent.tools import AskAgain, Confirm, Desk, Effect, OptOut, PincodeLookup, Stage
+from app.agent.tools import AskAgain, Confirm, Desk, Effect, OptOut, PincodeLookup, Stage, restaged, still_bookable
 from app.clock import Clock
 from app.rules import language as rules_language
 from app.rules import slots as rules_slots
@@ -34,7 +34,7 @@ from app.rules.masking import mask, redact_known, unmask
 from app.rules.optout import looks_like_opt_out
 from app.rules.slots import SlotConfig
 from app.rules.stop import is_stop
-from app.templates.messages import format_address, format_amount, format_day, format_slot, render
+from app.templates.messages import REMINDER_REASONS, format_address, format_amount, format_day, format_slot, render
 
 PHASE_1_REASONS = ("CUSTOMER_NOT_REACHABLE", "FUTURE_DELIVERY_REQUESTED")
 ALL_REASONS = PHASE_1_REASONS + ("ADDRESS_ISSUE", "COD_NOT_READY", "CUSTOMER_REFUSED")
@@ -187,6 +187,34 @@ class ConversationCore:
             sent.append(self._bot(state, ndr, real, r.template_id,
                                   safe_text=r.safe_text if r.safe_text is not None else r.text))
         return TurnOutput(sent, effect, result)
+
+    # --- the one reminder (Phase 3, TIME-02) ------------------------------------------------------
+
+    def reminder(self, ndr: NdrView, state: ConvState) -> tuple[list[Message], Stage | None]:
+        """The reminder after silence (PHASE_03 D3). Returns (messages, the stale change it replaced).
+
+        - a read-back waits for a yes: `reminder.readback`, so a "yes" after it still confirms. If the
+          read-back's slot can no longer be booked (D4), the change is staged again at the nearest
+          bookable slot and read back afresh instead; with nothing bookable, the general reminder
+        - the customer never wrote: the opener's question again, per reason, with today's last day
+        - otherwise (they went quiet mid-chat): the general reminder
+        """
+        lang, now, stale = state.language, self.clock.now(), None
+        staged = state.staged
+        if staged is not None and not still_bookable(now, staged, self.slot_cfg):
+            stale, state.staged = staged, restaged(now, staged, self.slot_cfg)
+            if state.staged is not None:
+                r = readback(state.staged, lang, ndr.facts(), self.slot_cfg)
+                return [self._bot(state, ndr, r.text, r.template_id, safe_text=r.safe_text)], stale
+        if state.staged is not None:
+            r = render("reminder.readback", lang, brand=ndr.brand)
+        elif not any(m.role == "customer" for m in state.messages) and ndr.reason_code in REMINDER_REASONS:
+            last = rules_slots.last_window_day(now, self.slot_cfg)
+            r = render(f"reminder.{ndr.reason_code}", lang, brand=ndr.brand, item=ndr.item,
+                       last_day=format_day(last, lang) if last else "")
+        else:
+            r = render("reminder.general", lang, brand=ndr.brand, item=ndr.item)
+        return [self._bot(state, ndr, r.text, r.template_id)], stale
 
     # --- after the TMS answered a confirmed write ----------------------------------------------
 

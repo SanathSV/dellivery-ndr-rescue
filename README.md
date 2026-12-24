@@ -86,11 +86,19 @@ Needs `SARVAM_API_KEY` in `.env`. The TMS write is simulated (always accepted). 
 Both talk to a running server over HTTP, the way graders do. From the repo root:
 
 ```bash
-# Model test (EVAL-02): all 279 samples with customer turns (the 21 no-reply ones need Phase 3's timer),
-# real Sarvam, a fake TMS per conversation. Needs a LOCAL server with TEST_MODE_ENABLED=true (never on EC2).
+# Model test (EVAL-02): all 300 samples, real Sarvam, a fake TMS per conversation. The 21 no-reply samples
+# skip ahead in time (test-mode advance) instead of waiting 90 minutes, and call no model.
+# Needs a LOCAL server with TEST_MODE_ENABLED=true (never on EC2).
 backend/.venv/Scripts/python eval/run_model_test.py --base-url http://127.0.0.1:8000            # scorecard + ₹, ~10 min
 backend/.venv/Scripts/python eval/run_model_test.py --action address_update --show              # one action, every transcript
+backend/.venv/Scripts/python eval/run_model_test.py --action no_reply --show                    # one reminder, then the desk
 backend/.venv/Scripts/python eval/run_model_test.py --ids CONV122,CONV010                       # chosen samples
+
+# Flow test (EVAL-03): a throwaway sandbox tenant, its own server on port 8031 and database ndr_flow_test,
+# the feed read page by page, 50 paced openers, ~60% simulated customers answer, ~40% stay silent,
+# timers shortened to 20 s; then every shipment is checked in the real TMS. ~10 min.
+backend/.venv/Scripts/python eval/run_flow_test.py
+backend/.venv/Scripts/python eval/run_flow_test.py --ndrs 200 --silence-s 30 --out flow.json
 
 # Judge rehearsal (EVAL-04): new sandbox NDRs, our eval hooks, then the real shipment timeline.
 backend/.venv/Scripts/python eval/run_judge_rehearsal.py --base-url http://127.0.0.1:8000      # 5 reasons x 4 languages
@@ -99,7 +107,9 @@ backend/.venv/Scripts/python eval/run_judge_rehearsal.py --base-url https://40-1
 backend/.venv/Scripts/python eval/run_judge_rehearsal.py --one --language hinglish             # 1 NDR to drive by hand
 ```
 
-The model test passes a sample when the right write happened, for example the gold address (line1, landmark, pincode) written before the re-attempt, a must-reject pincode asked again and never written, the payment link in the last message, or a return with no re-attempt. Opt-out and no-promise samples must pass 100%, everything else at least 95%.
+The model test passes a sample when the right write happened, for example the gold address (line1, landmark, pincode) written before the re-attempt, a must-reject pincode asked again and never written, the payment link in the last message, or a return with no re-attempt. A no-reply sample passes with exactly one reminder, then the desk (`no_reply`) and no write. Opt-out, no-promise and no-reply samples must pass 100%, everything else at least 95%.
+
+The flow test passes when: no NDR has two re-attempts, nothing is written after an opt-out, no re-attempt is on a closed day or outside the window, every outcome the customer was told is in the TMS, every silent customer got exactly one reminder and then the desk, high-value NDRs got no message, openers kept the pace and the priority order, and the feed read had no 429. It turns quiet hours off for its own server (so it can run at night) and says so.
 
 The rehearsal creates a new sandbox tenant each run (so the dev tenant is never written to) and then reads the real shipment timeline. It expects one `REATTEMPT_SCHEDULED` on the asked day; `ADDRESS_UPDATED` then `REATTEMPT_SCHEDULED`; `PAYMENT_LINK_SENT` then `REATTEMPT_SCHEDULED`, with the link in the last reply; or one `RTO_CONFIRMED` and no re-attempt. Re-attempt samples are used only if their day is bookable when you run it; `--offset` picks other address, prepaid and refused samples.
 
@@ -113,11 +123,14 @@ Start the server (above). Responses are `{"conversation_id", "messages": [{"text
 |---|---|---|
 | `POST /api/eval/conversations` | `EVAL_HOOKS_ENABLED=true` (else 404) | `{"awb", "tms_api_key"}`: reads the NDR with that key; every write of the conversation uses it |
 | `POST /api/eval/conversations/{id}/messages` | same | `{"text"}`: answers after the turn is acted on, including the TMS write (holding message after `TURN_TIMEOUT_S`, default 60) |
-| `POST /api/conversations` | always | `{"awb"}`: same, on our own key (`TMS_API_KEY`) |
-| `POST /api/conversations/{id}/messages` | always | `{"text"}`, for internal and test-mode conversations |
+| `POST /api/conversations` | `INTERNAL_API_ENABLED=true` (else 404; off on EC2) | `{"awb"}`: same, on our own key (`TMS_API_KEY`) |
+| `POST /api/conversations/{id}/messages` | same; with only `TEST_MODE_ENABLED`, test conversations only | `{"text"}`, for internal, paced and test-mode conversations |
+| `GET /api/conversations?awb=…` | `INTERNAL_API_ENABLED=true` | our own key's conversations, newest first (all of them without `awb`; `limit`, default 50) |
+| `GET /api/conversations/{id}` | same | state, desk reason, `silence_deadline`, `reminders_sent`, and every message with its template id. A reminder only shows up here (the timer sends it, not a reply) |
 | `POST /api/test/conversations` | `TEST_MODE_ENABLED=true` (else 404; never on EC2) | `{"case": {"reason_code", "language", "city", "brand", "today"}}`: a conversation on its own in-memory fake TMS, "today" pinned (default Tue 22 Dec 2026 10:00 IST) |
 | `GET /api/test/conversations/{id}/tms-calls` | same | the TMS calls the bot made in that conversation |
-| `GET /api/test/conversations/{id}` | same | state, outcome, desk reason, language, model turns, ₹ cost, and the messages with their template ids |
+| `GET /api/test/conversations/{id}` | same | state, outcome, desk reason, language, model turns, ₹ cost, `now`, `silence_deadline`, `reminders_sent`, and the messages with their template ids |
+| `POST /api/test/conversations/{id}/advance` | same | `{"seconds": N}`: moves that conversation's "now" (and its fake TMS's) forward, then does what the silence timer would. Returns only the messages it sent |
 
 To try the whole loop by hand, see [Testing with Postman](#testing-with-postman).
 
@@ -209,9 +222,29 @@ Don't paste real addresses: digits are masked, but street and landmark words are
 | Missing field, e.g. no `tms_api_key` | `422 {"error": "invalid request: tms_api_key"}` |
 | `EVAL_HOOKS_ENABLED=false` and restart | `404` on every `/api/eval/...` path |
 
+### Silence: one reminder, then the desk
+
+Set the timers short in `.env` (seconds), plus `INTERNAL_API_ENABLED=true`, and restart:
+
+```
+REMINDER_DELAY_S=20
+HANDOFF_DELAY_S=20
+INTERNAL_API_ENABLED=true
+```
+
+| # | Request | Expect |
+|---|---|---|
+| 1 | `POST {{base}}/api/conversations` `{"awb": "<an open NDR of the dev tenant>"}` | the opener; save `conversation_id` as `cid` |
+| 2 | say nothing; `GET {{base}}/api/conversations/{{cid}}` every few seconds | `silence_stage: waiting`; after ~20 s a second bot message with `template_id` `reminder.<REASON>.<lang>`, `reminders_sent: 1`, `silence_stage: reminded` |
+| 3 | keep waiting | after another ~20 s: `state: desk`, `desk_reason: no_reply`, no new message (the desk takes it; a third message would be spam) |
+| 4 | `POST {{base}}/api/conversations/{{cid}}/messages` `{"text": "kal subah"}` | the bot takes it back (only after a silence handoff) and reads back tomorrow morning |
+| 5 | say nothing again | no second reminder: after `HANDOFF_DELAY_S` the desk again (`went_silent_at:readback`), nothing written |
+
+Between 21:00 and 08:00 IST (`QUIET_HOURS`) a reminder waits until 08:00; the desk handoff doesn't wait. `STOP`, a booking or a return stop the clock. Without the dev tenant: test mode (below) with `POST {{base}}/api/test/conversations/{{cid}}/advance` `{"seconds": 2701}` does the same in an instant.
+
 ### Other entry points
 
-- **Our own key** (the `TMS_API_KEY` dev tenant in `.env`): `POST {{base}}/api/conversations` with `{"awb": "..."}`, then `POST {{base}}/api/conversations/{{cid}}/messages` with `{"text": "..."}`. Same responses. Writes go to the dev tenant, so use it sparingly.
+- **Our own key** (the `TMS_API_KEY` dev tenant in `.env`; needs `INTERNAL_API_ENABLED=true`): `POST {{base}}/api/conversations` with `{"awb": "..."}`, then `POST {{base}}/api/conversations/{{cid}}/messages` with `{"text": "..."}`. Same responses. Writes go to the dev tenant, so use it sparingly.
 - **Test mode, no real TMS** (`TEST_MODE_ENABLED=true`): `POST {{base}}/api/test/conversations` with `{"case": {"reason_code": "CUSTOMER_NOT_REACHABLE", "language": "hinglish", "today": "2026-12-26"}}` gives a conversation on an in-memory fake TMS with "today" fixed (any weekday you want to test). Chat with `POST {{base}}/api/conversations/{{cid}}/messages`, then `GET {{base}}/api/test/conversations/{{cid}}/tms-calls` lists every TMS call the bot made (path, idempotency key, body, status). Any `reason_code` works, with `"city"` for the address read-back. Writes stay in the fake. Pincode checks are the one exception: they go to the real sandbox through our own key (`TMS_API_KEY`), read-only and cached, so "not serviceable" is the TMS's own answer.
 
 ### Good to know
@@ -239,11 +272,11 @@ Inside `psql`: `\dt` lists the tables, `\d conversations` shows a table's column
 
 | Table | One row per | Key columns |
 |---|---|---|
-| `conversations` | chat with a customer | `id` (`c_…`), `state` (active, awaiting_confirm, writing, booked, returned, opted_out, desk, handoff_pending), `outcome`, `desk_reason`, `source` (eval, http, test), `staged_action`, `booking` |
+| `conversations` | chat with a customer | `id` (`c_…`), `state` (active, awaiting_confirm, writing, booked, returned, opted_out, desk, handoff_pending), `outcome`, `desk_reason`, `source` (eval, http, test, pacer), `staged_action`, `booking`, `silence_deadline`, `silence_stage` (waiting, reminded), `reminders_sent` |
 | `messages` | message in or out | `direction` (in, out), `text` (what the customer saw or wrote), `safe_text` (what the model saw), `template_id` (empty when the model wrote it) |
 | `events` | thing that happened (the timeline) | `type`, `actor`, `data` (ids and codes, never customer text) |
 | `jobs` | TMS write (and its check) | `action` (reattempt, address, payment-mode, rto, opt-out), `status` (queued, sending, verifying, done, failed, cancelled), `idempotency_key`, `depends_on`, `last_error`, `result` |
-| `ndrs` | failed delivery read from a TMS | `ndr_id`, `awb`, `reason_code`, `brand`, `city`, `preferred_language` |
+| `ndrs` | failed delivery read from a TMS | `ndr_id`, `awb`, `reason_code`, `brand`, `city`, `preferred_language`, `new_arrival`, `last_seen_open_at` (the feed reader) |
 | `opt_outs` | phone that said STOP, per TMS key | `tms_key_id`, `phone`, `source`, `at` |
 | `costs` | model turn | `tokens_in`, `tokens_out`, `amount_inr` |
 | `tms_keys` | TMS key we have seen | `id`, `kind` (own, eval, fake), `label`. Never select `secret` |
@@ -269,6 +302,15 @@ SELECT state, outcome, count(*) FROM conversations GROUP BY state, outcome ORDER
 
 -- the desk queue, oldest first
 SELECT id, desk_reason, created_at FROM conversations WHERE state = 'desk' ORDER BY created_at;
+
+-- silence: who the timer acts on next, and what it does then (waiting = the reminder, reminded = the desk)
+SELECT id, source, state, silence_stage, reminders_sent, silence_deadline FROM conversations
+WHERE silence_deadline IS NOT NULL ORDER BY silence_deadline LIMIT 20;
+
+-- the feed: NDRs stored per TMS key, new arrivals, and the latest full reads
+SELECT tms_key_id, count(*) AS ndrs, count(*) FILTER (WHERE new_arrival) AS new, max(last_seen_open_at) AS last_seen
+FROM ndrs GROUP BY tms_key_id;
+SELECT at, data FROM events WHERE type = 'feed_read_done' ORDER BY id DESC LIMIT 5;
 
 -- per source: contacted, booked, returned, desk, opted out
 SELECT source, count(*) AS conversations,
@@ -297,7 +339,7 @@ SELECT at, actor, type, data FROM events WHERE conversation_id = 'c_…' ORDER B
 SELECT e.at, e.type, e.data FROM events e JOIN ndrs n ON n.id = e.ndr_pk WHERE n.awb = 'DLV…' ORDER BY e.id;
 ```
 
-Useful `type`s: `staged`, `write_requested`, `job_queued`, `tms_request`, `tms_response`, `tms_retry_scheduled`, `job_cancelled`, `write_settled`, `pincode_checked`, `desk_item_created`, `opted_out`, `agent_turn` (rounds, guards, tools, tokens, ₹).
+Useful `type`s: `staged`, `write_requested`, `job_queued`, `tms_request`, `tms_response`, `tms_retry_scheduled`, `job_cancelled`, `write_settled`, `pincode_checked`, `desk_item_created`, `opted_out`, `agent_turn` (rounds, guards, tools, tokens, ₹). Phase 3: `reminder_sent`, `reminder_deferred` (quiet hours), `read_back_restaged` (its slot had passed), `silence_escalated`, `resumed_after_handoff`, `feed_read_done`, `pacer_paused`, `pacer_resumed`.
 
 **Jobs (TMS writes)**
 
@@ -336,3 +378,17 @@ Two files, both git-ignored and never committed:
 
 - `.env`: development, on your laptop. Template: [`.env.example`](.env.example).
 - `.env.prod`: production, on the EC2 server (`~/ndr-rescue/.env.prod`), with a copy on the laptop of whoever set it up. Template: [`.env.prod.example`](.env.prod.example). Docker reads it when the containers start; it is never built into the image. See [docs/DEPLOY.md](docs/DEPLOY.md).
+
+**Phase 3 settings (every timing in seconds).** Defaults shown; set them short on the laptop to watch the silence flow in under a minute.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `REMINDER_DELAY_S` | 2700 | the customer's silence before the one reminder |
+| `HANDOFF_DELAY_S` | 2700 | silence after the reminder (or after any later reply) before the no-reply step |
+| `MAX_REMINDERS` | 1 | "One reminder. Then it comes to my team." |
+| `TIMER_SCAN_S` | 30 | the longest the timer loop sleeps; it wakes at the earliest deadline anyway |
+| `QUIET_HOURS` | `21:00-08:00` | IST; no reminders or openers then (empty = none). The desk handoff never waits |
+| `NO_REPLY_ESCALATION` | `desk` | the no-reply step; `voice` comes in Phase 7 |
+| `INTERNAL_API_ENABLED` | false | `/api/conversations` (start, message, read). On for the laptop, off on EC2 |
+| `INTAKE_ENABLED` | true | read our own key's feed page by page at startup, then the last pages every `POLL_INTERVAL_S` (60) and all of it every `FULL_READ_INTERVAL_S` (3600); `FEED_PER_PAGE` 50 |
+| `PACER_ENABLED` | false | open conversations for stored NDRs, most urgent first: one every `PACER_INTERVAL_S` (3), paused while our key has more than `PACER_MAX_QUEUE` (50) queued writes, at most `PACER_MAX_OPENERS` (0 = no cap). COD at or above `HIGH_VALUE_THRESHOLD` (1500) goes to the desk with no message. Off until customers can answer (Phase 4 web chat) |
