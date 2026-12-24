@@ -95,16 +95,17 @@ class Conversation(Base):
         Index("ix_conversations_ndr", "ndr_pk"),
         Index("ix_conversations_state", "state"),
         Index("ix_conversations_silence", "silence_deadline", postgresql_where=text("silence_deadline IS NOT NULL")),
+        Index("ix_conversations_activity", "last_activity_at"),
     )
 
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
     ndr_pk: Mapped[int] = mapped_column(ForeignKey("ndrs.id"), nullable=False)
     tms_key_id: Mapped[int] = mapped_column(ForeignKey("tms_keys.id"), nullable=False)
-    source: Mapped[str] = mapped_column(String(10), nullable=False)  # eval | http | test | pacer
+    source: Mapped[str] = mapped_column(String(10), nullable=False)  # eval | http | test | pacer | web
     is_eval: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     language: Mapped[str] = mapped_column(String(10), nullable=False)  # en | hi | hinglish | ta
     script: Mapped[str] = mapped_column(String(12), nullable=False)  # latin | devanagari | tamil
-    # active -> awaiting_confirm -> writing -> booked | returned | opted_out | desk | closed
+    # active -> awaiting_confirm -> writing -> booked | returned | opted_out | desk | handoff_pending | closed
     state: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'active'"))
     staged_action: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     booking: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
@@ -122,6 +123,13 @@ class Conversation(Base):
     silence_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     silence_stage: Mapped[str | None] = mapped_column(String(10))
     reminders_sent: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default=text("0"))
+    # Desk (Phase 4, OPS-04/05): the agent who claimed it, the agent who took it over (the bot is paused
+    # while set), and when anything last happened (the console's live list is sorted by it).
+    claimed_by: Mapped[str | None] = mapped_column(String(80))
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    taken_over_by: Mapped[str | None] = mapped_column(String(80))
+    taken_over_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_activity_at: Mapped[datetime] = _now_col()
 
 
 class Message(Base):
@@ -137,6 +145,7 @@ class Message(Base):
     # the customer's name as [NAME]. Saved so a reloaded history is exactly what the model saw.
     safe_text: Mapped[str | None] = mapped_column(Text)
     template_id: Mapped[str | None] = mapped_column(String(80))
+    author: Mapped[str | None] = mapped_column(String(80))  # the agent's name when sender = agent (Phase 4)
     created_at: Mapped[datetime] = _now_col()
 
 
@@ -225,8 +234,21 @@ class Cost(Base):
     at: Mapped[datetime] = _now_col()
 
 
+class Brand(Base):
+    """Per-brand rules the desk can change (PHASE_04 D15, BRAND-01 in part). No row = the defaults."""
+
+    __tablename__ = "brands"
+
+    name: Mapped[str] = mapped_column(String(100), primary_key=True)
+    high_value_threshold: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))  # NULL = HIGH_VALUE_THRESHOLD
+    prepaid_allowed: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    updated_by: Mapped[str | None] = mapped_column(String(80))
+    updated_at: Mapped[datetime] = _now_col()
+
+
 __all__ = [
     "Base",
+    "Brand",
     "Conversation",
     "Cost",
     "Event",

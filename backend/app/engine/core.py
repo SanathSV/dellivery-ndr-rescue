@@ -17,6 +17,11 @@ messages that repeat the customer's address or pincode with their placeholders i
 Phase 2: every NDR reason has a playbook (`bot_reasons`, all five by default; a reason left
 out gets the polite hand-off). A confirmed address or prepaid switch is written before the
 re-attempt (the engine chains the jobs, TMS-09); a confirmed return is one write.
+
+Phase 4: `paused` (a desk agent took the conversation over, OPS-04): the customer's message is kept
+and STOP still works (a reworded "stop messaging me" too), but the bot says nothing. A brand with
+paying online switched off (`NdrView.prepaid_allowed`, PHASE_04 D18) gets the cash-only opener and
+reminder, and the agent never sees `stage_prepaid`. A conversation the desk closed stays silent.
 """
 
 from __future__ import annotations
@@ -34,11 +39,21 @@ from app.rules.masking import mask, redact_known, unmask
 from app.rules.optout import looks_like_opt_out
 from app.rules.slots import SlotConfig
 from app.rules.stop import is_stop
-from app.templates.messages import REMINDER_REASONS, format_address, format_amount, format_day, format_slot, render
+from app.templates.messages import (
+    REMINDER_REASONS,
+    TEMPLATES,
+    format_address,
+    format_amount,
+    format_day,
+    format_slot,
+    render,
+)
 
 PHASE_1_REASONS = ("CUSTOMER_NOT_REACHABLE", "FUTURE_DELIVERY_REQUESTED")
 ALL_REASONS = PHASE_1_REASONS + ("ADDRESS_ISSUE", "COD_NOT_READY", "CUSTOMER_REFUSED")
 FINAL = ("booked", "returned")  # a written outcome: no further bot writes (TMS-10)
+SILENT = ("desk", "confirming", "closed")  # the desk replies, or the write result will
+CASH_ONLY = ".cash_only"  # template variant for a brand without online payment (PHASE_04 D18)
 
 
 @dataclass(frozen=True)
@@ -52,9 +67,16 @@ class NdrView:
     city: str | None = None
     preferred_language: str | None = None
     attempt_no: int | None = None
+    prepaid_allowed: bool = True  # the brand offers paying online (PHASE_04 D18); eval: always True
 
     def facts(self) -> Facts:
-        return Facts(self.reason_code, self.brand, self.item, format_amount(self.amount), self.attempt_no)
+        return Facts(self.reason_code, self.brand, self.item, format_amount(self.amount), self.attempt_no,
+                     prepaid_allowed=self.prepaid_allowed)
+
+    def variant(self, message_type: str) -> str:
+        """The cash-only version of a COD template when the brand has no online payment."""
+        return message_type + CASH_ONLY if not self.prepaid_allowed and message_type + CASH_ONLY in TEMPLATES \
+            else message_type
 
 
 @dataclass
@@ -126,16 +148,17 @@ class ConversationCore:
             r = render("holding", lang)
             return state, [self._bot(state, ndr, r.text, r.template_id)]
         last = rules_slots.last_window_day(self.clock.now(), self.slot_cfg)
-        r = render(f"opener.{ndr.reason_code}", lang, name=ndr.customer_name, brand=ndr.brand, item=ndr.item,
-                   amount=format_amount(ndr.amount), last_day=format_day(last, lang) if last else "")
+        r = render(ndr.variant(f"opener.{ndr.reason_code}"), lang, name=ndr.customer_name, brand=ndr.brand,
+                   item=ndr.item, amount=format_amount(ndr.amount), last_day=format_day(last, lang) if last else "")
         return state, [self._bot(state, ndr, r.text, r.template_id)]
 
     # --- one customer message ------------------------------------------------------------------
 
     async def handle(self, ndr: NdrView, state: ConvState, text: str,
-                     pincode_lookup: PincodeLookup | None = None) -> TurnOutput:
+                     pincode_lookup: PincodeLookup | None = None, paused: bool = False) -> TurnOutput:
         """`pincode_lookup`: the TMS pincode check for this conversation's tenant (engine); None in
-        the dev chat and the agent eval, where an address is read back unchecked."""
+        the dev chat and the agent eval, where an address is read back unchecked. `paused`: a desk
+        agent has taken the conversation over: only STOP is acted on."""
         masked, state.mask_map = mask(text, state.mask_map, today=rules_slots.today(self.clock.now()))
         safe = redact_known(masked, {"[NAME]": ndr.customer_name})
         state.messages.append(Message("customer", text, safe))
@@ -145,7 +168,8 @@ class ConversationCore:
 
         # In code, before anything else (CONV-09). Where the model doesn't run (a hand-off is pending or
         # the desk has it), a reworded "stop messaging me" counts too: nobody else would act on it.
-        reworded = not is_stop(text) and state.status in ("handoff_pending", "desk") and looks_like_opt_out(text)
+        quiet_bot = paused or state.status in ("handoff_pending", "desk", "closed")
+        reworded = not is_stop(text) and quiet_bot and looks_like_opt_out(text)
         if is_stop(text) or reworded:
             if reworded:
                 state.language = rules_language.mirror(state.language, text)  # answer in their words' language
@@ -155,11 +179,13 @@ class ConversationCore:
 
         state.language = rules_language.mirror(state.language, text)
 
+        if paused:
+            return TurnOutput([])  # the agent replies (OPS-04)
         if state.status == "handoff_pending":
             state.status = "desk"
             r = render("desk_handoff", state.language)
             return TurnOutput([self._bot(state, ndr, r.text, r.template_id)], Desk(state.desk_reason or "unclear"))
-        if state.status in ("desk", "confirming"):
+        if state.status in SILENT:
             return TurnOutput([])  # the desk replies, or the write result will
 
         inp = TurnInput(ndr.facts(), self.clock.now(), state.language, state.history()[:-1], safe,
@@ -210,7 +236,7 @@ class ConversationCore:
             r = render("reminder.readback", lang, brand=ndr.brand)
         elif not any(m.role == "customer" for m in state.messages) and ndr.reason_code in REMINDER_REASONS:
             last = rules_slots.last_window_day(now, self.slot_cfg)
-            r = render(f"reminder.{ndr.reason_code}", lang, brand=ndr.brand, item=ndr.item,
+            r = render(ndr.variant(f"reminder.{ndr.reason_code}"), lang, brand=ndr.brand, item=ndr.item,
                        last_day=format_day(last, lang) if last else "")
         else:
             r = render("reminder.general", lang, brand=ndr.brand, item=ndr.item)
@@ -312,6 +338,12 @@ class ConversationCore:
         if landed is None or wanted.action == "rto":
             return wanted
         return replace(wanted, date=landed.date, slot=landed.slot)
+
+    def desk_holding(self, ndr: NdrView, state: ConvState) -> list[Message]:
+        """PHASE_04 D17: the customer opened the web chat on an NDR that goes straight to the desk (high
+        value): one line saying the team will reply here, instead of an empty chat."""
+        r = render("desk_handoff", state.language)
+        return [self._bot(state, ndr, r.text, r.template_id)]
 
     def holding(self, ndr: NdrView, state: ConvState) -> list[Message]:
         """The write is still in flight when the turn runs out of time (CH-03)."""

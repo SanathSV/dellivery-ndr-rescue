@@ -119,6 +119,27 @@ def redact_known(text: str, known: dict[str, str | None]) -> str:
     return text
 
 
+def describe_numbers(mapping: dict[str, str]) -> dict[str, str]:
+    """What each number placeholder stands for, for the model: its kind and length, never its digits.
+    Without this the model took "It's [PIN1]" for a placeholder rather than the customer's real
+    pincode and kept asking for "the actual digits" (24 Dec, web chat)."""
+    out = {}
+    for key, value in mapping.items():
+        m = PLACEHOLDER.fullmatch(key)
+        if m is None or m.group(1) == "DATE":
+            continue
+        n = len(digits_only(value))
+        if m.group(1) == "PHONE":
+            out[key] = "a phone number"
+        elif m.group(1) == "PIN":
+            out[key] = "a 6-digit pincode" if n == 6 else f"a {n}-digit number (one digit short for a pincode)"
+        else:
+            out[key] = f"a {n}-digit number"
+    order = {"PIN": 0, "N": 1, "PHONE": 2}
+    return dict(sorted(out.items(), key=lambda kv: (order[PLACEHOLDER.fullmatch(kv[0]).group(1)],  # type: ignore[union-attr]
+                                                     int(PLACEHOLDER.fullmatch(kv[0]).group(2)))))  # type: ignore[union-attr]
+
+
 def resolve_dates(mapping: dict[str, str], today: date) -> dict[str, date]:
     """{"[DATE1]": date(2026, 12, 24), ...} for the date placeholders in a mapping."""
     out = {}

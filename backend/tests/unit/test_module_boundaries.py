@@ -21,6 +21,8 @@ ALLOWED: dict[str, set[str]] = {
     "app.tms": set(),  # package marker only
     "app.tms.client": set(),  # HTTP + outcome mapping only
     "app.limiter": set(),
+    "app.auth": set(),  # Phase 4: signed tokens and try limits, stdlib only
+    "app.live": set(),  # Phase 4: the in-process hub for the live pages, no app imports
     "app.logs": {"app.rules"},  # log masking reuses the masker's phone pattern
     "app.tms.fake": {"app.clock"},
     "app.tms.queue": {"app.clock", "app.models", "app.tms.client", "app.limiter"},
@@ -51,17 +53,27 @@ ALLOWED: dict[str, set[str]] = {
     "app.intake": set(),
     "app.intake.feed": {"app.clock", "app.engine.events", "app.limiter", "app.tms.client", "app.tms.ndrs"},
     "app.intake.pacer": {"app.clock", "app.engine.events", "app.models", "app.rules"},
+    # desk (Phase 4): metrics are read-only queries; the brand store writes its table and audit events
+    "app.desk": set(),
+    "app.desk.metrics": {"app.models"},
+    "app.desk.brands": {"app.engine.events", "app.models", "app.rules"},
     # api: HTTP adapters only. They call the engine; they never decide anything themselves.
     "app.api": set(),
-    "app.api.common": {"app.engine.engine", "app.models", "app.tms.client", "app.tms.ndrs", "app.tms.pincodes",
-                       "app.tms.queue", "app.tms.registry"},
+    "app.api.common": {"app.auth", "app.engine.engine", "app.live", "app.models", "app.tms.client", "app.tms.ndrs",
+                       "app.tms.pincodes", "app.tms.queue", "app.tms.registry"},
+    "app.api.sockets": set(),
+    "app.api.chat": {"app.api.common", "app.api.sockets", "app.api", "app.auth", "app.engine.engine",
+                     "app.engine.events", "app.live", "app.models", "app.rules"},
+    "app.api.desk": {"app.api.common", "app.api.sockets", "app.api", "app.auth", "app.desk", "app.engine.engine",
+                     "app.engine.events", "app.live", "app.models", "app.rules", "app.templates", "app.tms.client",
+                     "app.tms.ndrs"},
     "app.api.eval": {"app.api.common", "app.tms.registry"},
     "app.api.conversations": {"app.api.common", "app.models"},
     "app.api.test_mode": {"app.api.common", "app.clock", "app.engine.engine", "app.models", "app.tms.fake",
                           "app.tms.ndrs", "app.tms.pincodes"},
-    "app.main": {"app.agent.factory", "app.agent.harness", "app.api", "app.clock", "app.config", "app.db", "app.logs",
-                 "app.engine.engine", "app.engine.escalation", "app.engine.timers", "app.intake", "app.rules",
-                 "app.tms.pincodes", "app.tms.queue", "app.tms.registry"},
+    "app.main": {"app.agent.factory", "app.agent.harness", "app.api", "app.auth", "app.clock", "app.config", "app.db",
+                 "app.desk.brands", "app.logs", "app.engine.engine", "app.engine.escalation", "app.engine.timers",
+                 "app.intake", "app.live", "app.rules", "app.tms.pincodes", "app.tms.queue", "app.tms.registry"},
 }
 
 

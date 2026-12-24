@@ -174,7 +174,8 @@ REMINDERS = [t for t in m.TEMPLATES if t.startswith("reminder.")]
 def test_every_reason_has_its_own_reminder_plus_readback_and_general(ndr_events):
     reasons = {e["reason_code"] for e in ndr_events}
     assert reasons <= set(m.REMINDER_REASONS)
-    assert set(REMINDERS) == {f"reminder.{r}" for r in m.REMINDER_REASONS} | {"reminder.readback", "reminder.general"}
+    assert set(REMINDERS) == ({f"reminder.{r}" for r in m.REMINDER_REASONS} | {"reminder.readback", "reminder.general"}
+                              | {"reminder.COD_NOT_READY.cash_only"})  # PHASE_04 D18
 
 
 @pytest.mark.parametrize("lang", m.LANGUAGES)

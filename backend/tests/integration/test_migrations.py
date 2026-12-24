@@ -17,7 +17,7 @@ from tests.integration.conftest import alembic_config, recreate_database, get_te
 pytestmark = pytest.mark.integration
 
 EXPECTED_TABLES = {
-    "tms_keys", "ndrs", "conversations", "messages", "jobs", "opt_outs", "events", "costs", "alembic_version",
+    "tms_keys", "ndrs", "conversations", "messages", "jobs", "opt_outs", "events", "costs", "brands", "alembic_version",
 }
 
 

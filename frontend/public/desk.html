@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Dellivery desk</title>
+  <link rel="stylesheet" href="/css/desk.css">
+</head>
+<body>
+  <section id="login" class="login">
+    <form id="login-form" class="login-card" autocomplete="on">
+      <div class="logo big">D</div>
+      <h1>Dellivery desk</h1>
+      <p class="muted">NDR rescue console</p>
+      <label for="login-name">Your name</label>
+      <input id="login-name" name="username" maxlength="40" autocomplete="username" required>
+      <label for="login-pass">Desk password</label>
+      <input id="login-pass" name="password" type="password" autocomplete="current-password" required>
+      <p class="error" id="login-error" role="alert" hidden></p>
+      <button class="primary wide" id="login-btn" type="submit">Sign in</button>
+    </form>
+  </section>
+
+  <div id="app" class="app" hidden>
+    <header class="top">
+      <div class="brandmark"><span class="logo">D</span><span>Dellivery desk</span></div>
+      <nav class="views" id="views">
+        <button type="button" data-view="inbox" class="active">Conversations</button>
+        <button type="button" data-view="metrics">Numbers</button>
+        <button type="button" data-view="brands">Brands</button>
+        <button type="button" data-view="audit">Audit</button>
+      </nav>
+      <div class="spacer"></div>
+      <span class="live" id="live" title="Live updates">● live</span>
+      <button type="button" class="accent" id="test-ndr-btn" hidden>+ Test NDR</button>
+      <span class="me" id="me"></span>
+      <button type="button" class="ghost" id="logout">Sign out</button>
+    </header>
+
+    <section id="view-inbox" class="inbox no-side">
+      <aside class="list-pane">
+        <div class="tabs" id="tabs"></div>
+        <div class="filters">
+          <input id="q" type="search" placeholder="Search AWB, NDR id, name" maxlength="64">
+          <div class="filter-row">
+            <select id="f-reason" aria-label="Reason">
+              <option value="">All reasons</option>
+              <option value="CUSTOMER_NOT_REACHABLE">Not reachable</option>
+              <option value="FUTURE_DELIVERY_REQUESTED">Later date</option>
+              <option value="ADDRESS_ISSUE">Address</option>
+              <option value="COD_NOT_READY">Cash not ready</option>
+              <option value="CUSTOMER_REFUSED">Refused</option>
+            </select>
+            <select id="f-language" aria-label="Language">
+              <option value="">All languages</option>
+              <option value="en">English</option>
+              <option value="hinglish">Hinglish</option>
+              <option value="hi">Hindi</option>
+              <option value="ta">Tamil</option>
+            </select>
+          </div>
+          <div class="filter-row">
+            <select id="f-source" aria-label="Source">
+              <option value="">All sources</option>
+              <option value="pacer">Feed (pacer)</option>
+              <option value="web">Web chat</option>
+              <option value="http">API</option>
+              <option value="eval">Eval</option>
+            </select>
+            <select id="f-eval" aria-label="Eval conversations">
+              <option value="exclude">Hide eval</option>
+              <option value="include">With eval</option>
+              <option value="only">Eval only</option>
+            </select>
+          </div>
+        </div>
+        <div class="list" id="list"></div>
+      </aside>
+      <main class="conv-pane" id="conv-pane">
+        <div class="empty" id="conv-empty">
+          <div class="empty-art">💬</div>
+          <p>Pick a conversation on the left.</p>
+          <p class="muted small">The <b>Queue</b> tab holds what needs a person: high-value orders, hand-offs and silent customers.</p>
+        </div>
+        <div class="conv" id="conv" hidden></div>
+      </main>
+      <aside class="side-pane" id="side" hidden></aside>
+    </section>
+
+    <section id="view-metrics" class="page" hidden></section>
+    <section id="view-brands" class="page" hidden></section>
+    <section id="view-audit" class="page" hidden></section>
+  </div>
+
+  <dialog id="test-ndr-dialog" class="dialog">
+    <form id="test-ndr-form" method="dialog">
+      <h2>Create a test NDR</h2>
+      <p class="muted small">Plays the courier: a new failed delivery on our sandbox key, then (optionally) the opening message.</p>
+      <label for="t-reason">Reason</label>
+      <select id="t-reason">
+        <option value="CUSTOMER_NOT_REACHABLE">Customer not reachable</option>
+        <option value="FUTURE_DELIVERY_REQUESTED">Asked for a later date</option>
+        <option value="ADDRESS_ISSUE">Address issue</option>
+        <option value="COD_NOT_READY">Cash not ready</option>
+        <option value="CUSTOMER_REFUSED">Refused</option>
+      </select>
+      <label for="t-language">Language</label>
+      <select id="t-language">
+        <option value="en">English</option>
+        <option value="hinglish">Hinglish</option>
+        <option value="hi">Hindi</option>
+        <option value="ta">Tamil</option>
+      </select>
+      <label for="t-name">Customer name</label>
+      <input id="t-name" maxlength="60" value="Asha Verma">
+      <label class="check"><input id="t-opener" type="checkbox" checked> Send the opening message now</label>
+      <div class="result" id="t-result" hidden></div>
+      <p class="error" id="t-error" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="ghost" id="t-cancel">Close</button>
+        <button type="submit" class="primary" id="t-create">Create</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" hidden></div>
+
+  <script src="/js/config.js"></script>
+  <script src="/js/api.js"></script>
+  <script src="/js/live.js"></script>
+  <script src="/js/desk.js"></script>
+</body>
+</html>

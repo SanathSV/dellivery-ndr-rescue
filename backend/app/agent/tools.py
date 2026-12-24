@@ -125,6 +125,7 @@ class ToolContext:
     city: str | None = None  # the NDR's city, for a new address (never shown to the model)
     pincode_lookup: PincodeLookup | None = None  # None: no TMS check (dev chat, agent eval)
     earlier_templates: tuple[str, ...] = ()  # template ids of the bot's earlier messages
+    prepaid_allowed: bool = True  # False: the brand has no online payment (PHASE_04 D18)
 
 
 @dataclass(frozen=True)
@@ -481,7 +482,16 @@ async def stage_address(ctx: ToolContext, args: dict[str, Any]) -> ToolOutcome:
     return _offer(ctx, stage, {"pincode_check": check} if check is not None else None)
 
 
+def schemas_for(prepaid_allowed: bool = True) -> list[dict[str, Any]]:
+    """The tool list the model gets. A brand without online payment never sees stage_prepaid (BRAND-02)."""
+    return SCHEMAS if prepaid_allowed else [t for t in SCHEMAS if t["function"]["name"] != "stage_prepaid"]
+
+
 def stage_prepaid(ctx: ToolContext, args: dict[str, Any]) -> ToolOutcome:
+    if not ctx.prepaid_allowed:  # the model called a tool it was not given: refused in code
+        return ToolOutcome({"ok": False, "problem": "paying online is not available for this brand",
+                            "next": "Say this order can only be paid in cash on delivery and ask which day suits "
+                                    "them to have the cash ready."})
     picked = _slot_for(ctx, args, "stage_prepaid")
     if isinstance(picked, ToolOutcome):
         return picked
@@ -519,6 +529,10 @@ def confirm(ctx: ToolContext, args: dict[str, Any]) -> ToolOutcome:
         return ToolOutcome({"ok": False, "problem": "nothing is staged: stage the change first"})
     if not ctx.last_bot_was_readback:
         return ToolOutcome({"ok": False, "problem": "the customer has not seen the read-back yet; do not confirm"})
+    if ctx.staged.action == "prepaid" and not ctx.prepaid_allowed:
+        # Paying online was switched off for the brand after the read-back: never written; the desk takes it.
+        return ToolOutcome({"ok": False, "problem": "paying online was switched off for this brand",
+                            "next": "The system hands this to the team. Write nothing."}, Desk("action_not_allowed"))
     if not still_bookable(ctx.now, ctx.staged, ctx.slot_cfg):
         # A "yes" long after the read-back (a reminder in between, PHASE_03 D4): its slot has passed or is
         # now too close. Never write it as it is: code offers the nearest bookable slot for a new yes.

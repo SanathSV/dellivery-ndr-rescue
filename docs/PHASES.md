@@ -189,6 +189,7 @@ The **MVP is Phase 1**: the graders' eval hooks run a real "not reachable" or "c
 - **Demo:** a live chat on the phone browser while the console watches, the desk takes over mid-conversation, and the timeline shows the "wrong reschedule" story.
 - **Testing and regression:** API and WebSocket tests, a basic UI smoke test (manual and scripted), Phase 1–3 suites.
 - **Feedback checkpoint:** a usability pass on the console with the desk workflow.
+- **As planned on 24 Dec (`docs/plans/PHASE_04.md`):** plain HTML/CSS/JS pages (no React build), the customer enters the AWB and the last 4 digits of the phone (no id in the link), and two pieces moved in from Phase 5: the Numbers page (OPS-06) and two brand rules (high-value threshold, prepaid allowed: BRAND-01/02 in part).
 
 ### Phase 5: Metrics, settings and brands
 

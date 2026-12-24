@@ -291,6 +291,30 @@ class JobQueue:
             key_id = job.tms_key_id
         self._kick(key_id)
 
+    async def requeue(self, job_id: int, payload: dict[str, Any] | None = None, depends_on: int | None = None) -> None:
+        """Desk (Phase 4): send a failed or cancelled write again under its SAME key (TMS-06).
+
+        A new body is only allowed when the TMS can't have stored the old one: after a 422 (verified: a
+        422 is not stored under the key) or when the job was never sent (cancelled after its parent
+        failed). Otherwise the same body goes again, so a write that may have landed is replayed, not
+        changed. `depends_on`: the chain's first job, when it is sent again too (TMS-09)."""
+        async with self._sm() as s, s.begin():
+            job = await s.get(Job, job_id, with_for_update=True)
+            if job is None or job.kind != "write" or job.status not in ("failed", "cancelled"):
+                raise ValueError("only a failed or cancelled write can be sent again")
+            new_body = payload is not None and payload != (job.payload or {})
+            if new_body and job.status != "cancelled" and (job.result or {}).get("status") != 422:
+                raise ValueError("a write that may have reached the TMS can only be sent again as it was")
+            if new_body:
+                job.payload = payload
+            job.status, job.attempts, job.due_at = "queued", 0, self._clock.now()
+            job.last_error, job.result, job.depends_on = None, None, depends_on
+            s.add(self._event(job.ndr_pk, job.conversation_id, "job_requeued",
+                              {"job_id": job.id, "idempotency_key": job.idempotency_key, "new_body": new_body,
+                               "depends_on": depends_on}))
+            key_id = job.tms_key_id
+        self._kick(key_id)
+
     async def recover(self) -> None:
         """At startup: jobs left `sending` by a crash go back to `queued`; start workers for open work."""
         async with self._sm() as s, s.begin():

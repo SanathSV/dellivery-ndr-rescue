@@ -15,7 +15,9 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.auth import Signer, TryLimiter
 from app.engine.engine import ConversationNotFound, Engine
+from app.live.hub import Hub
 from app.models import Conversation
 from app.tms.client import Outcome
 from app.tms.ndrs import upsert_ndr
@@ -44,6 +46,39 @@ class Services:
     test_tms: dict[str, Any] = field(default_factory=dict)  # test mode: conversation id -> its FakeTms
     feed: Any = None  # app.intake.feed.FeedReader on our own key, when INTAKE_ENABLED (Phase 3)
     pacer: Any = None  # app.intake.pacer.Pacer, when PACER_ENABLED
+    brands: Any = None  # app.desk.brands.BrandBook (Phase 4)
+
+
+@dataclass
+class WebState:
+    """What the web chat and the desk console share (Phase 4): token signing, try limits, the live hub.
+    Made with the app (not at startup), so routers and sockets can reach it from `app.state.web`."""
+    signer: Signer
+    hub: Hub
+    chat_awb: TryLimiter  # wrong AWB / last-4 pairs per AWB (D4)
+    chat_ip: TryLimiter  # ... and per client address (stops guessing across AWBs)
+    login_ip: TryLimiter  # wrong desk passwords per client address (D6)
+    origins: tuple[str, ...]
+    chat_ttl_s: float
+    desk_ttl_s: float
+    desk_password: str | None
+    demo_ndr: bool
+    rto_cost: tuple[float, float]
+    assumed_success: float
+
+
+def web(request: Any) -> WebState:
+    return request.app.state.web
+
+
+def client_ip(request: Any) -> str:
+    """The caller's address. Behind Caddy (EC2) every request comes from the proxy, which sets
+    X-Forwarded-For to the real client (it ignores a client-sent one by default), so its last entry
+    is used; locally there is no proxy."""
+    fwd = request.headers.get("x-forwarded-for")
+    if fwd:
+        return fwd.split(",")[-1].strip()[:64]
+    return request.client.host if request.client else "unknown"
 
 
 def services(request: Request) -> Services:
@@ -63,6 +98,15 @@ async def open_conversation(svc: Services, key_id: int, awb: str, *, source: str
     """Read the NDR with this conversation's TMS key, store it, start the conversation."""
     if svc.engine is None:
         return error(503, "the agent is not configured (SARVAM_API_KEY is not set)")
+    ndr_pk = await lookup_ndr(svc, key_id, awb)
+    if isinstance(ndr_pk, JSONResponse):
+        return ndr_pk
+    reply = await svc.engine.start_conversation(ndr_pk, source=source, is_eval=is_eval)
+    return {"conversation_id": reply.conversation_id, "messages": messages(reply.messages)}
+
+
+async def lookup_ndr(svc: Services, key_id: int, awb: str) -> int | JSONResponse:
+    """Read one NDR by AWB with this TMS key (`GET /v1/ndr?awb=`) and store it. Returns its row id."""
     client = svc.registry.client_for(key_id)
     for delay in (*LOOKUP_RETRY_DELAYS_S, None):
         await svc.queue.limiter(key_id).acquire()  # the key's 26/min budget covers reads too
@@ -84,9 +128,7 @@ async def open_conversation(svc: Services, key_id: int, awb: str, *, source: str
     if not match:
         return error(404, "no NDR with this AWB for this TMS key")
     async with svc.sessionmaker() as s, s.begin():
-        ndr_pk = await upsert_ndr(s, key_id, match[0])
-    reply = await svc.engine.start_conversation(ndr_pk, source=source, is_eval=is_eval)
-    return {"conversation_id": reply.conversation_id, "messages": messages(reply.messages)}
+        return await upsert_ndr(s, key_id, match[0])
 
 
 async def take_turn(svc: Services, conversation_id: str, text: str,

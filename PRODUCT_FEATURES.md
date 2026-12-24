@@ -375,6 +375,8 @@ The model has no discount or refund tool. Costs (tokens in/out × price) are wri
 
 **CH-02 Customer chat page (M).** `/chat/{ndr_id}` on Firebase: a WhatsApp-style UI with no login (demo stand-in for a phone). It shows the conversation for that NDR.
 
+*Changed 24 Dec 2026 (Phase 4, D2–D5):* the page is `chat.html` and asks for the AWB and the last 4 digits of the phone number instead of trusting an id in the link (5 wrong pairs lock that AWB for 15 min; one generic error; judges' eval conversations are never reachable). A customer can open the chat first: the conversation starts then (source `web`). The socket is `/ws/chat`: the session token goes in the first frame (not the URL), the server pushes `{"type": "update"}` snapshots, and `GET /api/chat/messages?after=<id>` resyncs. The console's socket is `/ws/desk` (change notices). Both check the page's origin (`CORS_ORIGINS`).
+
 **CH-03 HTTP turn endpoint (M).**
 - `POST /api/conversations` starts a conversation: by `awb` on our real TMS key, or in test mode from a test case on the fake TMS.
 - `POST /api/conversations/{id}/messages {text}` returns `{messages:[{text}]}` **after the turn is fully acted on**, including TMS writes, up to `turn_timeout_s` (60). If that runs out, it returns the holding message.
@@ -391,6 +393,8 @@ The model has no discount or refund tool. Costs (tokens in/out × price) are wri
 - Quiet hours never apply. The eval key is stored per conversation, never logged, and shown masked (`tms_f72b…`) in the console.
 
 **CH-05 Demo control (M).** A script or console button calls `POST /v1/sandbox/ndr {reason_code, language, customer_name}`, playing the courier. The poller picks the NDR up like any real one.
+
+*Changed 24 Dec 2026 (Phase 4, D11):* the console's "+ Test NDR" button (`DEMO_NDR_ENABLED`) stores the NDR the sandbox returns and opens it straight away (or sends it to the desk if it is high value for its brand), then shows the AWB and last 4 for the chat page. The poller would also find it, a minute later.
 
 ### 5.7 Ops console (`OPS`)
 
@@ -410,11 +414,15 @@ The model has no discount or refund tool. Costs (tokens in/out × price) are wri
 - *Take over* pauses the bot. The agent types replies, which pass the send-time opt-out check. *Hand back* resumes the bot. STOP still works during a takeover.
 - Desk actions go through the same queue and keys: reschedule, update address, switch to prepaid, confirm RTO, retry failed write.
 
+*Changed 24 Dec 2026 (Phase 4, D7–D10):* no silence clock while taken over. Agent messages are checked for promises (refused) and masked before the model ever sees them. A desk booking sends the customer the same "Booked ✔" message. After a write has landed there is no second desk write (no reschedule over a booking); a write refused with 422 (an unserved pincode) can be rewritten under the same key. *Close* ends a desk item; if the customer writes again it returns to the queue (`wrote_after_close`). Hand back on an item the bot never messaged sends the opener.
+
 **OPS-05 Desk queue (M).**
 - A tab with a count badge. Items are sorted by priority, each with a reason badge: `no_reply`, `went_silent`, `high_value`, `abusive`, `write_failed`, `tms_mismatch`, `change_after_write`, `out_of_scope`, `action_not_allowed`, `rto_requested`, `date_unavailable`.
 - *Claim* prevents two agents taking the same item.
 
 **OPS-06 Metrics (M).** See §8. Includes per-brand breakdown and system health: queue depth per key, calls/min, 429 and 5xx counts, failed writes.
+
+*Changed 24 Dec 2026 (Phase 4, D12):* built in Phase 4 (the Numbers page), filtered by brand rather than broken down. Eval conversations are left out unless asked for. The RTO cost avoided is labelled an estimate: rescued × ₹150–200 × `ASSUMED_DELIVERY_SUCCESS` (0.70, Ritu's target, not measured), shown at 50 / 70 / 90%.
 
 **OPS-07 Settings (M).** Every setting in §7 is editable, read at use time (no restart needed), and audited (who, when, old → new).
 
@@ -430,6 +438,8 @@ The model has no discount or refund tool. Costs (tokens in/out × price) are wri
 Toggles change existing features only; there is no tool authoring. Every change is audited.
 
 **BRAND-02 Enforcement (G).** The agent's tool list and playbooks follow the brand's config. A disabled action is never offered. If nothing fixable is allowed, the case goes to the desk.
+
+*Changed 24 Dec 2026 (Phase 4, D15–D18):* two brand rules are built now, on the console's Brands page and audited: `high_value_threshold` (COD at or above it goes to the desk with no message; a customer who opens the chat for such an order gets one holding line) and `prepaid_allowed` (off: `stage_prepaid` is not in the model's tool list and is refused in code, the COD opener, reminder and rephrase use cash-only wording, and the desk can't book prepaid). Brand rules never apply to eval or test-mode conversations: the judges see the defaults. The other BRAND-01 settings stay in Phase 5.
 
 ### 5.9 Safety (`SAFE`, M6)
 

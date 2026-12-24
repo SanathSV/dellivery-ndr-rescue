@@ -32,15 +32,25 @@ calls `on_silence` when a deadline passes: under the lock, checked again, it sen
 (quiet hours move it to 08:00) or runs the no-reply step (`engine.escalation`: the desk today, a
 call later). A reply after a silence handoff brings the bot back (TIME-04; no desk claims exist yet).
 Test conversations are never touched by the timer: test mode moves their clock (`advance_clock`).
+
+Phase 4 desk (OPS-04/05): an agent can claim a conversation, take it over (the bot is paused: the
+customer's messages are kept, STOP still works, no silence clock), write to the customer (the same
+send-time opt-out check), hand it back (a conversation the bot never opened gets its opener then,
+D17), book through the bot's own write path (same jobs, same `{ndr_id}:{action}` keys, same "Booked ✔"),
+retry a failed write with the same key, or close it. A claimed or taken-over silence handoff is not
+handed back to the bot when the customer writes (D8). Brand rules (`brand_rules`, D15–D18) come from
+the store and never apply to eval conversations (D16). `on_change(conversation_id, kind)` is told after
+every saved step, so the live pages can update (CH-01).
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -56,6 +66,9 @@ from app.engine import events
 from app.engine.core import ALL_REASONS, ConversationCore, ConvState, Message, NdrView, TurnOutput
 from app.engine.escalation import DeskEscalation, EscalationResult, NoReplyEscalation, SilentCase, is_silence_reason
 from app.models import Conversation, Cost, Job, Ndr
+from app.rules.brands import BrandRules
+from app.rules.masking import PLACEHOLDER, mask, redact_known
+from app.rules.promises import find_promises
 from app.models import Message as MessageRow
 from app.models import OptOut as OptOutRow
 from app.rules import language as rules_language
@@ -63,7 +76,7 @@ from app.rules import silence as rules_silence
 from app.rules import slots as rules_slots
 from app.rules.silence import SilenceConfig
 from app.rules.slots import SlotConfig
-from app.tms.queue import JobQueue, JobView
+from app.tms.queue import ACTIVE, JobQueue, JobView
 
 log = logging.getLogger(__name__)
 
@@ -94,12 +107,25 @@ class NdrNotFound(LookupError):
     pass
 
 
+class DeskError(Exception):
+    """A desk request that can't be done as asked (Phase 4). `status` is the HTTP status to answer."""
+
+    def __init__(self, status: int, message: str, **data: Any):
+        super().__init__(message)
+        self.status, self.message, self.data = status, message, data
+
+
+DESK_ACTIONS = ("reattempt", "address", "prepaid", "rto")
+_PINCODE = re.compile(r"^[0-9]{6}$")
+
+
 # --- state <-> database ------------------------------------------------------------------
 
 _DB_STATE = {"confirming": "writing"}  # core status -> conversations.state
 _CORE_STATUS = {"writing": "confirming", "awaiting_confirm": "active"}
-_OUTCOME = {"booked": "rescue_booked", "returned": "rto_confirmed", "opted_out": "opted_out", "desk": "desk"}
-_RESOLVED = ("booked", "returned", "opted_out")
+_OUTCOME = {"booked": "rescue_booked", "returned": "rto_confirmed", "opted_out": "opted_out", "desk": "desk",
+            "closed": "desk_closed"}
+_RESOLVED = ("booked", "returned", "opted_out", "closed")
 _PINCODE_REFUSALS = ("NOT_SERVICEABLE", "BAD_PINCODE")
 # The first job of a chain, per confirmed action; its re-attempt follows (TMS-09).
 _CHAIN_HEAD = {"address": "address", "prepaid": "payment-mode"}
@@ -168,12 +194,13 @@ def _save_state(conv: Conversation, state: ConvState, now: datetime) -> None:
         conv.resolved_at = now
 
 
-def _view(ndr: Ndr) -> NdrView:
+def _view(ndr: Ndr, prepaid_allowed: bool = True) -> NdrView:
     names = [str(i.get("name")) for i in (ndr.items or []) if isinstance(i, dict) and i.get("name")]
     item = ", ".join(names[:2]) + (f" +{len(names) - 2}" if len(names) > 2 else "") if names else "your order"
     return NdrView(ndr.ndr_id, ndr.reason_code, ndr.brand or "", item, ndr.cod_amount,
                    customer_name=ndr.customer_name or "", city=ndr.city,
-                   preferred_language=ndr.preferred_language, attempt_no=ndr.attempt_no)
+                   preferred_language=ndr.preferred_language, attempt_no=ndr.attempt_no,
+                   prepaid_allowed=prepaid_allowed)
 
 
 def _desk_reason(view: JobView) -> str:
@@ -201,12 +228,74 @@ async def _opted_out(s: AsyncSession, ndr: Ndr) -> bool:
     return await s.get(OptOutRow, (ndr.tms_key_id, ndr.phone)) is not None
 
 
+def _desk_plan(stage: Stage, jobs: dict[str, JobView]) -> list[tuple[str, dict[str, Any], JobView | None]]:
+    """The writes a desk booking needs, in chain order, each with the existing job under its key (or None).
+
+    Keys are `{ndr_id}:{action}` (TMS-06): a key already used can only be sent again as the same write,
+    except after a 422 (the TMS doesn't store it) or when the job never went out (cancelled), where a
+    new body under the same key is safe. Anything else is refused with the reason (D10)."""
+    for a in ("reattempt", "rto"):
+        j = jobs.get(a)
+        if j is not None and j.status == "done":
+            raise DeskError(409, "this shipment already has a " + ("re-attempt" if a == "reattempt" else "return")
+                            + " written: no second write (one outcome per shipment, TMS-10)")
+        if j is not None and j.status in ACTIVE:
+            raise DeskError(409, "a write for this shipment is in flight: wait for the TMS answer")
+    if stage.action == "rto":
+        steps: list[tuple[str, dict[str, Any]]] = [("rto", {"reason": stage.reason or "other"})]
+    else:
+        steps = []
+        if stage.action == "address" and stage.address is not None:
+            a = stage.address
+            steps.append(("address", {"line1": a.line1, "landmark": a.landmark or None, "city": a.city,
+                                      "pincode": a.pincode}))
+        elif stage.action == "prepaid":
+            steps.append(("payment-mode", {"mode": "prepaid"}))
+        assert stage.date is not None
+        steps.append(("reattempt", {"date": stage.date.isoformat(), "slot": stage.slot}))
+    plan: list[tuple[str, dict[str, Any], JobView | None]] = []
+    for act, payload in steps:
+        j = jobs.get(act)
+        if j is None:
+            plan.append((act, payload, None))
+        elif j.status == "done":
+            if act == "payment-mode" or (act == "address" and j.payload == payload):
+                plan.append((act, payload, j))  # already written as asked: only what follows runs
+            else:
+                raise DeskError(409, f"the {act} write already landed under its key; a different {act} would be "
+                                     "ignored by the TMS (same key)")
+        elif j.status in ACTIVE:
+            raise DeskError(409, "a write for this shipment is in flight: wait for the TMS answer")
+        elif j.status == "cancelled" or (j.result or {}).get("status") == 422:
+            plan.append((act, payload, j))
+        else:
+            raise DeskError(409, "the last try of this write may have reached the TMS: use Retry (same key, "
+                                 "same request)")
+    return plan
+
+
+async def _prior_write(s: AsyncSession, ndr: Ndr) -> tuple[Job | None, Stage | None, bool]:
+    """An earlier conversation's re-attempt or return for this shipment, done or in flight (TMS-10).
+    Returns (the job, what it writes, done)."""
+    prior = await s.scalar(
+        select(Job).where(Job.ndr_pk == ndr.id, Job.kind == "write", Job.action.in_(("reattempt", "rto")),
+                          Job.status.in_(("done", "queued", "sending", "verifying")))
+        .order_by(Job.id.desc()).limit(1))
+    slot = _stage_of({"action": prior.action, **(prior.payload or {})}) if prior else None
+    return prior, slot, prior is not None and prior.status == "done"
+
+
 @dataclass
 class _Loaded:
     conv: Conversation
     ndr: Ndr
     state: ConvState
     phone_opted_out: bool
+    rules: BrandRules | None = None  # None: the defaults (an eval conversation, or no store)
+
+    @property
+    def prepaid_allowed(self) -> bool:
+        return self.rules is None or self.rules.prepaid_allowed
 
 
 class Engine:
@@ -219,6 +308,7 @@ class Engine:
         clock: Clock | None = None,
         pincodes: Any = None,
         escalation: NoReplyEscalation | None = None,
+        brand_rules: Callable[[str | None], Awaitable[BrandRules]] | None = None,
     ):
         """`pincodes`: the TMS pincode check (`app.tms.pincodes.PincodeService`: `check(key_id, pin)`,
         `record_refusal(key_id, pin, code)`). None: addresses are read back unchecked and the
@@ -230,8 +320,11 @@ class Engine:
         self.clock = clock or SystemClock()
         self.pincodes = pincodes
         self.escalation: NoReplyEscalation = escalation or DeskEscalation()
+        self.brand_rules = brand_rules  # `app.desk.brands.BrandBook.rules` (Phase 4); None = defaults
         # Told about every new silence deadline (the timer loop wakes early for an earlier one).
         self.on_deadline: Callable[[datetime], None] | None = None
+        # Told after every saved step (Phase 4 live pages): (conversation id, kind). Must not block.
+        self.on_change: Callable[[str, str], None] | None = None
         self._locks: dict[str, asyncio.Lock] = {}
         self._settlers: dict[int, asyncio.Task[None]] = {}
 
@@ -249,13 +342,10 @@ class Engine:
             # One outcome per shipment: an earlier conversation's re-attempt or return (done or in
             # flight) stands; this conversation must not ask again (TMS-10). The real TMS accepts a
             # re-attempt after an RTO (verified 24 Dec), so this check is ours to make.
-            prior = await s.scalar(
-                select(Job).where(Job.ndr_pk == ndr.id, Job.kind == "write", Job.action.in_(("reattempt", "rto")),
-                                  Job.status.in_(("done", "queued", "sending", "verifying")))
-                .order_by(Job.id.desc()).limit(1))
-            prior_slot = _stage_of({"action": prior.action, **(prior.payload or {})}) if prior else None
-            done = prior is not None and prior.status == "done"
-            state, opener = self._core(clock).start(_view(ndr), booked=prior_slot if done else None,
+            prior, prior_slot, done = await _prior_write(s, ndr)
+            rules = await self._rules(is_eval or source == "test", ndr.brand)
+            nv = _view(ndr, rules is None or rules.prepaid_allowed)
+            state, opener = self._core(clock).start(nv, booked=prior_slot if done else None,
                                                     writing=prior_slot if prior is not None and not done else None)
             opted = await _opted_out(s, ndr)
             if opted:  # a phone that opted out is never messaged again on this tenant, not even an opener (R5)
@@ -279,12 +369,16 @@ class Engine:
                            data={"reason": state.desk_reason})
             await self._add_messages(s, conv, state.messages, now)
         self._poke(conv)
+        self._changed(cid, "started")
         if prior is not None and not done and state.status == "confirming":
             self._settle_in_background(cid, prior.id)  # tell this customer too when the write lands
         return Reply(cid, [m.text for m in opener])
 
-    async def start_at_desk(self, ndr_pk: int, *, source: str, reason: str) -> str:
-        """A conversation that goes straight to the desk with no bot contact (INT-05: high value)."""
+    async def start_at_desk(self, ndr_pk: int, *, source: str, reason: str, holding_line: bool = False) -> str:
+        """A conversation that goes straight to the desk with no bot contact (INT-05: high value).
+
+        `holding_line`: the customer opened the web chat themselves (PHASE_04 D17), so they get one line
+        ("our team will reply here") instead of an empty chat."""
         now = self.clock.now()
         async with self._sm() as s, s.begin():
             ndr = await s.get(Ndr, ndr_pk)
@@ -304,6 +398,9 @@ class Engine:
                              "at_desk": True})
             events.add(s, "desk_item_created", actor="engine", at=now, ndr_pk=ndr.id, conversation_id=cid,
                        data={"reason": reason})
+            if holding_line and not await _opted_out(s, ndr):
+                await self._add_messages(s, conv, self._core(self.clock).desk_holding(_view(ndr), state), now)
+        self._changed(cid, "started")
         return cid
 
     async def handle_message(self, conversation_id: str, text: str) -> Reply:
@@ -318,13 +415,19 @@ class Engine:
             if loaded.phone_opted_out and state.status != "opted_out":
                 state.status, state.staged = "opted_out", None  # opted out in another conversation
             resumed: tuple[tuple[str, dict[str, Any]], ...] = ()
-            if state.status == "desk" and is_silence_reason(state.desk_reason):
+            held = loaded.conv.taken_over_by or loaded.conv.claimed_by
+            if state.status == "desk" and is_silence_reason(state.desk_reason) and not held:
                 # TIME-04: they went quiet and the case went to the desk; now they wrote, so the bot takes
-                # it back (PHASE_03 D10: only silence handoffs; nobody can claim a desk item yet).
+                # it back (PHASE_03 D10: only silence handoffs). Not once an agent claimed it (PHASE_04 D8).
                 resumed = (("resumed_after_handoff", {"desk_reason": state.desk_reason}),)
                 state.status, state.desk_reason = "active", None
-            out = await self._core(clock).handle(_view(ndr), state, text,
-                                                 pincode_lookup=self._pincode_lookup(loaded.conv.tms_key_id))
+            elif state.status == "closed":
+                # The desk closed it and the customer wrote again: back in the desk queue, the bot stays out.
+                resumed = (("desk_item_created", {"reason": "wrote_after_close"}),)
+                state.status, state.desk_reason = "desk", "wrote_after_close"
+            out = await self._core(clock).handle(_view(ndr, loaded.prepaid_allowed), state, text,
+                                                 pincode_lookup=self._pincode_lookup(loaded.conv.tms_key_id),
+                                                 paused=loaded.conv.taken_over_by is not None)
             job_id, parent_id = await self._enqueue(loaded.conv, ndr, out)  # before saving: the queue is idempotent
             sent = await self._persist(conversation_id, ndr, state, n_before, clock,
                                        turn=out, prev_status=prev_status, job_id=job_id, parent_id=parent_id,
@@ -347,9 +450,10 @@ class Engine:
             now = clock.now()
             if conv.silence_deadline is None or conv.silence_deadline > now:
                 return []  # a reply came first, or it isn't due yet
-            if loaded.phone_opted_out or state.status != "active":
+            if loaded.phone_opted_out or state.status != "active" or conv.taken_over_by:
                 # Opted out (here or in another conversation on this tenant), or no longer waiting for
-                # the customer (a write is in flight, it's booked, returned or at the desk): no clock.
+                # the customer (a write is in flight, it's booked, returned, at the desk, or an agent has
+                # taken it over): no clock.
                 if loaded.phone_opted_out:
                     state.status, state.staged = "opted_out", None
                 return await self._persist(conversation_id, ndr, state, len(state.messages), clock)
@@ -359,7 +463,7 @@ class Engine:
                     await self._defer_reminder(conversation_id, ndr.id, later, now)
                     return []
                 n_before = len(state.messages)
-                sent_msgs, stale = self._core(clock).reminder(_view(ndr), state)
+                sent_msgs, stale = self._core(clock).reminder(_view(ndr, loaded.prepaid_allowed), state)
                 also: list[tuple[str, dict[str, Any]]] = []
                 if stale is not None:
                     also.append(("read_back_restaged", {"from": _event_stage(stale),
@@ -411,6 +515,275 @@ class Engine:
         await asyncio.gather(*tasks, return_exceptions=True)
         self._settlers.clear()
 
+    # --- the desk (Phase 4, OPS-04 / OPS-05) ----------------------------------------------------
+    #
+    # Every desk step takes the conversation's lock, so it waits for a turn in progress, and is saved
+    # with an event by `agent:<name>`. "Holding" a conversation = claimed or taken over; a second agent
+    # gets a DeskError(409) instead of a silent overwrite.
+
+    async def claim(self, cid: str, agent: str) -> None:
+        async with self._lock(cid):
+            conv = (await self._load(cid)).conv
+            self._check_holder(conv, agent)
+            if conv.claimed_by == agent:
+                return
+            await self._desk_update(conv, "desk_claimed", agent, claimed_by=agent, claimed_at=self.clock.now())
+
+    async def release(self, cid: str, agent: str) -> None:
+        async with self._lock(cid):
+            conv = (await self._load(cid)).conv
+            self._check_holder(conv, agent)
+            if conv.taken_over_by:
+                raise DeskError(409, "hand it back to the bot (or close it) first")
+            if conv.claimed_by is None:
+                return
+            await self._desk_update(conv, "desk_released", agent, claimed_by=None, claimed_at=None)
+
+    async def take_over(self, cid: str, agent: str) -> None:
+        """OPS-04: the bot stops answering; the agent writes. STOP still works; no silence clock."""
+        async with self._lock(cid):
+            loaded = await self._load(cid)
+            conv = loaded.conv
+            self._check_holder(conv, agent)
+            if loaded.phone_opted_out or loaded.state.status == "opted_out":
+                raise DeskError(409, "this customer opted out (STOP): nobody may message them again")
+            if conv.taken_over_by == agent:
+                return
+            now = self.clock.now()
+            await self._desk_update(conv, "takeover_started", agent, {"state": conv.state},
+                                    taken_over_by=agent, taken_over_at=now, claimed_by=agent,
+                                    claimed_at=conv.claimed_at if conv.claimed_by == agent else now,
+                                    silence_deadline=None, silence_stage=None)
+
+    async def hand_back(self, cid: str, agent: str) -> list[str]:
+        """The bot answers the next message again. A desk item (high value, a hand-off, closed) becomes an
+        active conversation; one the bot never opened gets the opener now (D17). Returns texts sent."""
+        async with self._lock(cid):
+            loaded = await self._load(cid)
+            conv, ndr, state = loaded.conv, loaded.ndr, loaded.state
+            self._check_holder(conv, agent)
+            clock = self._clock_for(conv)
+            n_before, prev = len(state.messages), state.status
+            if loaded.phone_opted_out:
+                state.status, state.staged = "opted_out", None
+            elif state.status in ("desk", "handoff_pending", "closed"):
+                if not state.messages:
+                    async with self._sm() as s:
+                        prior, _, _ = await _prior_write(s, ndr)
+                    if prior is not None:
+                        raise DeskError(409, "another conversation already wrote a re-attempt or return for this "
+                                             "shipment: reply yourself or close it")
+                    fresh, _ = self._core(clock).start(_view(ndr, loaded.prepaid_allowed))
+                    state.language = fresh.language
+                    state.messages.extend(fresh.messages)
+                    state.status, state.desk_reason = fresh.status, fresh.desk_reason
+                else:
+                    state.status, state.desk_reason = "active", None
+            return await self._persist(
+                cid, ndr, state, n_before, clock, actor=f"agent:{agent}",
+                also=(("handed_back", {"agent": agent, "from_state": prev,
+                                       "opener": bool(state.messages[n_before:])}),),
+                conv_updates={"taken_over_by": None, "taken_over_at": None, "claimed_by": None, "claimed_at": None})
+
+    async def agent_message(self, cid: str, agent: str, text: str) -> int:
+        """An agent's message to the customer (OPS-04). Only by the agent who took it over; never after
+        STOP (the send-time check, CONV-09); never a promise of a refund or discount (R4). Returns its id."""
+        text = (text or "").strip()[: self.config.max_text_chars]
+        if not text:
+            raise DeskError(422, "type a message first")
+        if find_promises(text):
+            raise DeskError(422, "nobody may promise a refund, a discount or free delivery (brand rule R4)")
+        async with self._lock(cid):
+            loaded = await self._load(cid)
+            conv, ndr, state = loaded.conv, loaded.ndr, loaded.state
+            if conv.taken_over_by != agent:
+                raise DeskError(409, f"{conv.taken_over_by} has taken this over" if conv.taken_over_by
+                                else "take the conversation over first: the bot is still answering")
+            clock = self._clock_for(conv)
+            now = clock.now()
+            # What the model may see of it after a hand back: numbers and the customer's name hidden.
+            masked, _ = mask(text, dict(state.mask_map), today=rules_slots.today(now))
+            safe = redact_known(PLACEHOLDER.sub("[NUMBER]", masked), {"[NAME]": ndr.customer_name})
+            mid = 0
+            async with self._sm() as s, s.begin():
+                row_conv = await s.get(Conversation, cid, with_for_update=True)
+                assert row_conv is not None
+                if loaded.phone_opted_out or state.status == "opted_out" or await _opted_out(s, ndr):
+                    events.add(s, "send_blocked_opted_out", actor=f"agent:{agent}", at=now, ndr_pk=ndr.id,
+                               conversation_id=cid, data={"messages": 1})
+                    blocked = True
+                else:
+                    row = MessageRow(conversation_id=cid, direction="out", sender="agent", author=agent, text=text,
+                                     safe_text=safe, template_id=None, created_at=now)
+                    s.add(row)
+                    await s.flush()
+                    events.add(s, "message_sent", actor=f"agent:{agent}", at=now, ndr_pk=ndr.id,
+                               conversation_id=cid, data={"message_id": row.id, "template_id": None, "by": "agent"})
+                    row_conv.last_activity_at = now
+                    blocked, mid = False, row.id
+        if blocked:
+            self._changed(cid, "state")
+            raise DeskError(409, "this customer opted out (STOP): nothing more may be sent")
+        self._changed(cid, "message")
+        return mid
+
+    async def desk_book(self, cid: str, agent: str, action: str, *, day: date | None = None, slot: str | None = None,
+                        address: dict[str, Any] | None = None, reason: str | None = None) -> list[str]:
+        """A desk booking through the bot's own write path (OPS-04): the same checks, jobs, keys and
+        customer message ("Booked ✔"). Waits for the TMS like a turn (≤ turn_timeout_s). Returns texts sent."""
+        if action not in DESK_ACTIONS:
+            raise DeskError(422, f"unknown action {action!r}")
+        started = time.monotonic()
+        async with self._lock(cid):
+            loaded = await self._load(cid)
+            conv, ndr, state = loaded.conv, loaded.ndr, loaded.state
+            self._check_holder(conv, agent)
+            self._check_writable(loaded)
+            if action == "prepaid" and not loaded.prepaid_allowed:
+                raise DeskError(409, f"paying online is switched off for {ndr.brand} (Brands tab)")
+            clock = self._clock_for(conv)
+            stage = await self._desk_stage(conv, ndr, clock.now(), action, day, slot, address, reason)
+            plan = _desk_plan(stage, await self._write_jobs(ndr.id))
+            common = {"tms_key_id": conv.tms_key_id, "awb": ndr.awb, "ndr_id": ndr.ndr_id, "ndr_pk": ndr.id,
+                      "conversation_id": conv.id}
+            ids: list[int] = []
+            for act, payload, existing in plan:
+                parent = ids[-1] if ids else None
+                if existing is None:
+                    ids.append(await self.queue.enqueue_write(action=act, payload=payload, depends_on=parent, **common))
+                elif existing.status == "done":
+                    ids.append(existing.id)  # e.g. the switch to prepaid already landed: only the re-attempt runs
+                else:
+                    await self.queue.requeue(existing.id, payload=payload, depends_on=parent)
+                    ids.append(existing.id)
+            n_before, prev = len(state.messages), state.status
+            state.status, state.pending_write, state.staged, state.desk_reason = "confirming", stage, None, None
+            await self._persist(cid, ndr, state, n_before, clock, turn=TurnOutput([], Confirm(stage)), prev_status=prev,
+                                job_id=ids[-1], parent_id=ids[0] if len(ids) > 1 else None, actor=f"agent:{agent}",
+                                extra_event=("desk_action", {**_event_stage(stage), "agent": agent, "jobs": ids}),
+                                conv_updates={"claimed_by": agent, "claimed_at": conv.claimed_at or clock.now()}
+                                if conv.claimed_by is None else None)
+        return await self._await_write(cid, ids[-1], started + self.config.turn_timeout_s)
+
+    async def desk_retry(self, cid: str, agent: str) -> list[str]:
+        """Send the conversation's failed write again with the SAME key and request (TMS-06). A write the
+        TMS refused (422) is booked again with new values instead (`desk_book` rewrites it, same key)."""
+        started = time.monotonic()
+        async with self._lock(cid):
+            loaded = await self._load(cid)
+            conv, ndr, state = loaded.conv, loaded.ndr, loaded.state
+            self._check_holder(conv, agent)
+            if loaded.phone_opted_out or state.status == "opted_out":
+                raise DeskError(409, "this customer opted out (STOP): no more writes for them")
+            booking = dict(conv.booking or {})
+            if booking.get("settled") != "failed" or not booking.get("job_id"):
+                raise DeskError(409, "there is no failed write to retry")
+            tail = await self.queue.get(int(booking["job_id"]))
+            parent = await self._parent(booking)
+            todo = [j for j in (parent, tail) if j is not None and j.status in ("failed", "cancelled")]
+            if not todo:
+                raise DeskError(409, "nothing failed to retry")
+            for j in todo:
+                res = j.result or {}
+                if res.get("code") == "OPTED_OUT":
+                    raise DeskError(409, "the TMS says this customer opted out: no more writes")
+                if j.status == "failed" and res.get("status") == 422:
+                    what = "address" if j.action == "address" else "date and slot"
+                    raise DeskError(409, f"the TMS refused this write ({res.get('code')}): book it again with a "
+                                         f"new {what} (same key)", code=res.get("code"))
+            for j in todo:
+                await self.queue.requeue(j.id, depends_on=j.depends_on)
+            clock = self._clock_for(conv)
+            n_before = len(state.messages)
+            state.status, state.desk_reason = "confirming", None
+            booking.update(settled=None, error=None, holding_sent=False, moved=False)
+            await self._persist(cid, ndr, state, n_before, clock, booking=booking, actor=f"agent:{agent}",
+                                extra_event=("desk_action", {"action": "retry", "agent": agent,
+                                                             "jobs": [j.id for j in todo]}))
+        return await self._await_write(cid, tail.id, started + self.config.turn_timeout_s)
+
+    async def desk_close(self, cid: str, agent: str) -> None:
+        """The desk is done with it, with no TMS write (spec §8 "closed by the desk"). A conversation with a
+        written outcome keeps it; only the desk's hold is cleared."""
+        async with self._lock(cid):
+            loaded = await self._load(cid)
+            conv, ndr, state = loaded.conv, loaded.ndr, loaded.state
+            self._check_holder(conv, agent)
+            if state.status == "confirming":
+                raise DeskError(409, "a write is in flight: wait for the TMS answer")
+            clock = self._clock_for(conv)
+            prev = state.status
+            if state.status not in ("booked", "returned", "opted_out", "closed"):
+                state.status, state.staged, state.desk_reason = "closed", None, None
+            await self._persist(cid, ndr, state, len(state.messages), clock, actor=f"agent:{agent}",
+                                also=(("desk_closed", {"agent": agent, "from_state": prev}),),
+                                conv_updates={"taken_over_by": None, "taken_over_at": None,
+                                              "claimed_by": None, "claimed_at": None})
+
+    # --- desk helpers ---
+
+    @staticmethod
+    def _check_holder(conv: Conversation, agent: str) -> None:
+        holder = conv.taken_over_by or conv.claimed_by
+        if holder not in (None, agent):
+            raise DeskError(409, f"{holder} has this conversation", holder=holder)
+
+    @staticmethod
+    def _check_writable(loaded: _Loaded) -> None:
+        status = loaded.state.status
+        if loaded.phone_opted_out or status == "opted_out":
+            raise DeskError(409, "this customer opted out (STOP): no more writes for them")
+        if status == "confirming":
+            raise DeskError(409, "a write is in flight: wait for the TMS answer")
+        if status in ("booked", "returned"):
+            raise DeskError(409, "this shipment already has a written outcome: no second write (TMS-10). A change "
+                                 "after a booking needs the TMS team's rule (open question for Karan)")
+
+    async def _desk_stage(self, conv: Conversation, ndr: Ndr, now: datetime, action: str, day: date | None,
+                          slot: str | None, address: dict[str, Any] | None, reason: str | None) -> Stage:
+        """The agent's change as a Stage, checked like the bot's: a bookable slot (CONV-08), a served pincode."""
+        if action == "rto":
+            return Stage("rto", reason=reason if reason in ("never_ordered", "not_wanted", "other") else "other")
+        if day is None or slot not in ("morning", "afternoon", "evening"):
+            raise DeskError(422, "pick a day and a slot")
+        if not rules_slots.is_valid(now, day, slot, self.config.slot_cfg):
+            raise DeskError(422, "that slot can't be booked (today to 3 days ahead, no Sundays, at least 2 h away)")
+        staged_address = None
+        if action == "address":
+            a = address or {}
+            line1, landmark = str(a.get("line1") or "").strip(), str(a.get("landmark") or "").strip()
+            pin = re.sub(r"\s", "", str(a.get("pincode") or ""))
+            city = str(a.get("city") or ndr.city or "").strip()
+            if not line1 or not city:
+                raise DeskError(422, "the address needs the house or flat and street, and a city")
+            if not _PINCODE.match(pin):
+                raise DeskError(422, "the pincode must be 6 digits")
+            if self.pincodes is not None:
+                answer = await self.pincodes.check(conv.tms_key_id, pin)
+                if answer is not None and not (answer.valid and answer.serviceable):
+                    raise DeskError(422, "the courier doesn't deliver to that pincode (TMS pincode check)")
+            staged_address = StagedAddress(line1, landmark, pin, city, "[ADDRESS]", "[LANDMARK]" if landmark else "",
+                                           "[PIN]")
+        return Stage(action, day, slot, address=staged_address)
+
+    async def _write_jobs(self, ndr_pk: int) -> dict[str, JobView]:
+        """The latest write job per action for this shipment (any conversation)."""
+        async with self._sm() as s:
+            rows = (await s.scalars(select(Job).where(Job.ndr_pk == ndr_pk, Job.kind == "write")
+                                    .order_by(Job.id))).all()
+        return {r.action: JobView.of(r) for r in rows}
+
+    async def _desk_update(self, conv: Conversation, event: str, agent: str, data: dict[str, Any] | None = None,
+                           **fields: Any) -> None:
+        async with self._sm() as s, s.begin():
+            row = await s.get(Conversation, conv.id, with_for_update=True)
+            assert row is not None
+            for k, v in fields.items():
+                setattr(row, k, v)
+            events.add(s, event, actor=f"agent:{agent}", at=self.clock.now(), ndr_pk=conv.ndr_pk,
+                       conversation_id=conv.id, data={"agent": agent, **(data or {})})
+        self._changed(conv.id, "desk")
+
     # --- the write after a confirmation ----------------------------------------------------
 
     async def _await_write(self, cid: str, job_id: int, deadline: float) -> list[str]:
@@ -459,7 +832,7 @@ class Engine:
             if booking.get("job_id") != view.id or booking.get("settled"):
                 return []  # already settled by the turn or by a background task
             clock = self._clock_for(conv)
-            core, nv, n_before = self._core(clock), _view(ndr), len(state.messages)
+            core, nv, n_before = self._core(clock), _view(ndr, loaded.prepaid_allowed), len(state.messages)
             if loaded.phone_opted_out:
                 state.status, state.staged = "opted_out", None
             if timed_out:
@@ -528,8 +901,10 @@ class Engine:
     # --- silence helpers (Phase 3) ------------------------------------------------------------
 
     def _track_silence(self, conv: Conversation, state: ConvState, now: datetime) -> None:
-        """TIME-01: the bot spoke last and waits for the customer -> (re)start the clock; else no clock."""
-        if state.status == "active" and state.messages and state.messages[-1].role == "bot":
+        """TIME-01: the bot spoke last and waits for the customer -> (re)start the clock; else no clock.
+        No clock while a desk agent has taken the conversation over (OPS-04)."""
+        if (state.status == "active" and state.messages and state.messages[-1].role == "bot"
+                and not conv.taken_over_by):
             conv.silence_deadline, conv.silence_stage = rules_silence.next_deadline(
                 now, conv.reminders_sent or 0, self.config.silence)
         else:
@@ -544,7 +919,7 @@ class Engine:
         async with self._sm() as s, s.begin():
             conv = await s.get(Conversation, cid, with_for_update=True)
             assert conv is not None
-            conv.silence_deadline = until
+            conv.silence_deadline = until  # not activity: the list keeps its order
             events.add(s, "reminder_deferred", actor="engine", at=now, ndr_pk=ndr_pk, conversation_id=cid,
                        data={"until": until.isoformat(), "why": "quiet_hours"})
         self._poke(conv)
@@ -593,7 +968,27 @@ class Engine:
             assert ndr is not None
             rows = list((await s.scalars(
                 select(MessageRow).where(MessageRow.conversation_id == cid).order_by(MessageRow.id))).all())
-            return _Loaded(conv, ndr, _load_state(conv, rows), await _opted_out(s, ndr))
+            opted = await _opted_out(s, ndr)
+        rules = await self._rules(conv.is_eval or conv.source == "test", ndr.brand)
+        return _Loaded(conv, ndr, _load_state(conv, rows), opted, rules)
+
+    async def _rules(self, graded: bool, brand: str | None) -> BrandRules | None:
+        """The brand's rules, or None (the defaults) for the judges' eval conversations (PHASE_04 D16) and
+        for test-mode ones (the model test plays a judge: a brand rule set on the desk must not move it)."""
+        if graded or self.brand_rules is None:
+            return None
+        try:
+            return await self.brand_rules(brand)
+        except Exception:  # noqa: BLE001 - a store problem must not stop a turn: the defaults apply
+            log.exception("brand rules unavailable; using the defaults")
+            return None
+
+    def _changed(self, cid: str, kind: str) -> None:
+        if self.on_change is not None:
+            try:
+                self.on_change(cid, kind)
+            except Exception:  # noqa: BLE001 - a live-page problem never affects the conversation
+                log.exception("on_change failed for %s", cid)
 
     async def _enqueue(self, conv: Conversation, ndr: Ndr, out: TurnOutput) -> tuple[int | None, int | None]:
         """The TMS writes an effect needs. Returns (the job to wait for, the chain's first job)."""
@@ -625,18 +1020,24 @@ class Engine:
                        parent_id: int | None = None,
                        booking: dict[str, Any] | None = None, extra_event: tuple[str, dict[str, Any]] | None = None,
                        record_tms_opt_out: bool = False, reminded: bool = False,
-                       also: tuple[tuple[str, dict[str, Any]], ...] = ()) -> list[str]:
+                       also: tuple[tuple[str, dict[str, Any]], ...] = (), actor: str = "engine",
+                       conv_updates: dict[str, Any] | None = None) -> list[str]:
         """Save one step (a turn, a write result, a reminder, the no-reply step) in one short transaction,
         with the silence clock (TIME-01). Returns the texts to send.
 
         `reminded`: this step is the reminder: counted once and for all, in the same transaction as the
-        message, so a restart can't send it twice. `also`: more events for the timeline."""
+        message, so a restart can't send it twice. `also`: more events for the timeline, and with
+        `extra_event` written as `actor` (a desk step: `agent:<name>`). `conv_updates`: desk columns."""
         now = clock.now()
         effect = turn.effect if turn else None
         async with self._sm() as s, s.begin():
             conv = await s.get(Conversation, cid, with_for_update=True)
             assert conv is not None
+            for k, v in (conv_updates or {}).items():
+                setattr(conv, k, v)
+            conv.last_activity_at = now
             new = state.messages[n_before:]
+            step_actor = actor
 
             def ev(type_: str, data: dict[str, Any], actor: str = "engine") -> None:
                 events.add(s, type_, actor=actor, at=now, ndr_pk=ndr.id, conversation_id=cid, data=data)
@@ -684,9 +1085,9 @@ class Engine:
                                   "tokens_out": a.usage.completion_tokens, "cost_inr": str(a.cost_inr)},
                    actor="agent")
             for extra in also:
-                ev(*extra)
+                ev(*extra, actor=step_actor)
             if extra_event is not None:
-                ev(*extra_event)
+                ev(*extra_event, actor=step_actor)
                 if state.status == "desk" and (extra_event[1].get("error") or extra_event[1].get("desk_reason")):
                     ev("desk_item_created", {"reason": state.desk_reason, "job_id": extra_event[1].get("job_id")})
             if booking is not None:
@@ -697,6 +1098,7 @@ class Engine:
             self._track_silence(conv, state, now)
             await self._add_messages(s, conv, [m for m in new if m.role == "bot"], now)
         self._poke(conv)
+        self._changed(cid, "message" if new else "state")
         return [m.text for m in new if m.role == "bot"]
 
     async def _add_messages(self, s: AsyncSession, conv: Conversation, msgs: list[Message], now: datetime) -> None:

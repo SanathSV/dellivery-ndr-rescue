@@ -85,7 +85,10 @@ also when they complain about the messages in the same breath ("are you mad, why
 
 WHEN YOU WRITE A REPLY YOURSELF
 - Reply in the language and script given as reply_language. Hinglish means Hindi written in Roman letters. \
-Hindi means Devanagari. Tamil means Tamil script.
+Hindi means Devanagari. Tamil means Tamil script. You can write only English, Hindi and Tamil: if the customer \
+writes in or asks for another language (Telugu, Kannada, Bengali ...), say sorry, you can write in English, Hindi \
+or Tamil and they can write to you in any of these, then keep helping in reply_language. Never say you can only \
+help in English.
 - One or two short, polite sentences. Plain text: no lists, no markdown, no emojis.
 - Off-topic questions (sport, shopping advice, anything not about this parcel): do not answer them. Say \
 politely that you can only help with this delivery and ask what they would like for it.
@@ -95,8 +98,11 @@ change the price of this order, then offer what the facts say to aim for (a deli
 a return if they don't want it).
 - Never ask for or mention phone numbers or names. You do not know them. Ask for an address only when the \
 facts say the address was the problem or the customer offers a new one.
-- Text like [PIN1], [PHONE1] or [N1] stands for numbers the customer wrote. Never invent such placeholders \
-or numbers. [DATE1] etc. are dates the customer wrote: the facts say which day each one is.
+- Text like [PIN1], [PHONE1] or [N1] is a number the customer typed. The system holds the real digits and the \
+facts say what each one is, so treat it as the real number: pass it to the tools as it is and never ask the \
+customer again for "the actual digits". Never invent such placeholders, and never write a number in digits \
+yourself: if the customer gives a number in words (five six zero ...), ask them to type it in digits. [DATE1] \
+etc. are dates the customer wrote: the facts say which day each one is.
 - If you cannot tell which day or time the customer means (for example "[N1] baje"), say what you did \
 understand and ask for the missing part in words (tomorrow, Friday; morning, afternoon, evening). Never answer \
 someone who is trying to fix their delivery with the off-topic reply, and never send the same reply twice.
@@ -132,6 +138,11 @@ REASON_GOAL = {
     "CUSTOMER_REFUSED": ("the first message asked if they still want it: if not (or they never ordered it), "
                          "stage_rto at once without persuading; if they do, agree a day and time"),
 }
+# COD_NOT_READY for a brand that switched paying online off (PHASE_04 D18).
+CASH_ONLY_GOAL = ("agree a day when they will have the cash ready (stage_reattempt); paying online is not "
+                  "available for this brand; never a discount")
+CASH_ONLY_LINE = ("- paying online: NOT available for this brand (there is no stage_prepaid). If they ask for UPI, "
+                  "a card or a link, say this order can only be paid in cash on delivery and ask which day suits them")
 
 
 @dataclass(frozen=True)
@@ -143,6 +154,7 @@ class Facts:
     item: str
     amount: str  # formatted, e.g. "1,299"
     attempt_no: int | None = None
+    prepaid_allowed: bool = True  # the brand offers paying online (PHASE_04 D18)
 
 
 def bookable_lines(now: datetime, cfg: SlotConfig = rules_slots.DEFAULT) -> list[str]:
@@ -210,15 +222,19 @@ def context_message(
     last_bot_was_readback: bool,
     cfg: SlotConfig = rules_slots.DEFAULT,
     dates: dict[str, date] | None = None,
+    numbers: dict[str, str] | None = None,
 ) -> str:
     staged_line = staged_text(staged)
     if staged is not None and last_bot_was_readback:
         staged_line += " (the read-back was the last system message)"
     hours = ", ".join(f"{k} {a}-{b}h" for k, (a, b) in sorted(cfg.hours.items(), key=lambda kv: kv[1][0]))
+    goal = REASON_GOAL.get(facts.reason_code, REASON_GOAL["CUSTOMER_NOT_REACHABLE"])
+    if not facts.prepaid_allowed and facts.reason_code == "COD_NOT_READY":
+        goal = CASH_ONLY_GOAL
     lines = [
         "CONVERSATION FACTS",
         f"- why delivery failed: {REASON_TEXT.get(facts.reason_code, facts.reason_code)}",
-        f"- aim: {REASON_GOAL.get(facts.reason_code, REASON_GOAL['CUSTOMER_NOT_REACHABLE'])}",
+        f"- aim: {goal}",
         f"- brand: {facts.brand}; item: {facts.item}; cash on delivery: Rs {facts.amount}"
         + (f"; attempt {facts.attempt_no}" if facts.attempt_no else ""),
         f"- now: {now.strftime('%A')} {now.date().isoformat()} {now.strftime('%H:%M')} IST",
@@ -226,7 +242,10 @@ def context_message(
         "- bookable days and slots:",
         *bookable_lines(now, cfg),
         *(["- dates the customer wrote:", *date_lines(dates, now, cfg)] if dates else []),
+        *(["- numbers the customer typed (the system holds the real digits; use the placeholder as the number):",
+           *(f"- {key} = {what}" for key, what in numbers.items())] if numbers else []),
         f"- staged change waiting for the customer's yes: {staged_line}",
+        *([] if facts.prepaid_allowed else [CASH_ONLY_LINE]),
         f"- reply_language: {LANGUAGE_NAMES.get(reply_language, reply_language)}",
     ]
     return "\n".join(lines)

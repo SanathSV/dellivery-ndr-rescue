@@ -4,7 +4,9 @@
       quiet hours (21:00-08:00 IST)                 -> nothing (no proactive messages at night)
       our key has > PACER_MAX_QUEUE queued writes   -> nothing (the TMS is behind: writes first)
       the next NDR by priority:
-        COD >= HIGH_VALUE_THRESHOLD                 -> the desk, no bot contact (INT-05); next NDR
+        COD >= the brand's threshold                -> the desk, no bot contact (INT-05); next NDR
+                                                       (Phase 4: per brand from the console, D15;
+                                                       HIGH_VALUE_THRESHOLD when the brand has none)
         otherwise                                   -> Engine.start_conversation(source="pacer")
 
 Priority (INT-03): new arrivals first; then FUTURE_DELIVERY_REQUESTED > COD_NOT_READY >
@@ -36,6 +38,7 @@ from sqlalchemy.orm import aliased
 from app.clock import Clock, SystemClock
 import app.engine.events as events
 from app.models import Conversation, Ndr, OptOut
+from app.rules.brands import BrandRules, defaults, is_high_value
 from app.rules.silence import QuietHours, is_quiet
 
 log = logging.getLogger(__name__)
@@ -77,6 +80,7 @@ class Pacer:
         quiet: QuietHours | None = None,
         clock: Clock | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        brand_rules: Callable[[str | None], Awaitable[BrandRules]] | None = None,
     ):
         """`open_conversation(ndr_pk)`: sends the opener. `to_desk(ndr_pk, reason)`: a desk item, no message.
         `feed_ready`: set after the feed's first full read. `open_since()`: when the latest full read began."""
@@ -93,6 +97,7 @@ class Pacer:
         self.max_queue = max_queue
         self.max_openers = max_openers
         self.high_value_threshold = Decimal(str(high_value_threshold))
+        self._brand_rules = brand_rules  # Phase 4: the brand's own threshold, read at use time
         self.quiet = quiet
         self.clock = clock or SystemClock()
         self._sleep = sleep
@@ -135,7 +140,7 @@ class Pacer:
             ndr = await self.next_ndr()
             if ndr is None:
                 return await self._pause(EMPTY)
-            if self._high_value(ndr):
+            if await self._high_value(ndr):
                 await self._to_desk(ndr.id, "high_value")  # no bot contact; doesn't use the pace
                 self.stats.high_value += 1
                 continue
@@ -167,9 +172,9 @@ class Pacer:
         async with self._sm() as s:
             return await s.scalar(query)
 
-    def _high_value(self, ndr: Ndr) -> bool:
-        cod = (ndr.payment_mode or "COD").upper() == "COD"
-        return cod and ndr.cod_amount is not None and Decimal(str(ndr.cod_amount)) >= self.high_value_threshold
+    async def _high_value(self, ndr: Ndr) -> bool:
+        rules = await self._brand_rules(ndr.brand) if self._brand_rules else defaults(self.high_value_threshold)
+        return is_high_value(ndr.cod_amount, ndr.payment_mode, rules)
 
     async def _pause(self, why: str) -> str:
         assert self.stats.paused is not None

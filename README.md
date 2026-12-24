@@ -21,6 +21,7 @@ backend/
   scripts/        tms_contract_check.py (fake vs live sandbox check), chat.py (talk to the agent),
                   agent_eval.py (sample conversations through the real agent)
 eval/             our own harder agent cases (kept apart from the client's samples)
+frontend/         Phase 4 pages for Firebase Hosting: public/chat.html (customer), public/desk.html (console)
 data/             pilot pack (read only)
 docs/             discovery note, roadmap, phase plans, DEPLOY.md (EC2 runbook)
 docker-compose.yml  local development: Postgres 16 on 127.0.0.1:5433
@@ -133,6 +134,67 @@ Start the server (above). Responses are `{"conversation_id", "messages": [{"text
 | `POST /api/test/conversations/{id}/advance` | same | `{"seconds": N}`: moves that conversation's "now" (and its fake TMS's) forward, then does what the silence timer would. Returns only the messages it sent |
 
 To try the whole loop by hand, see [Testing with Postman](#testing-with-postman).
+
+## Web chat and desk console (Phase 4)
+
+Two static pages in `frontend/public/` (plain HTML, CSS and JS, no build step) that call this API. Locally they talk to `http://127.0.0.1:8000`; anywhere else to `https://40-192-20-69.sslip.io` (`frontend/public/js/config.js`).
+
+- **Customer chat** (`chat.html`): the customer types the AWB and the last 4 digits of their phone number and gets the conversation, live. Read-backs come with Yes / No buttons. If someone from the desk takes over, the header shows their first name. A wrong pair always gets the same message; 5 wrong tries lock that AWB for 15 minutes. Conversations of judges' keys (eval) are never reachable here.
+- **Desk console** (`desk.html`): sign in with your name and the shared `DESK_PASSWORD`.
+  - **Conversations**: tabs Queue (needs a person) / Live / Waiting (a silence clock is running) / Done / All, filters, search by AWB, NDR id or name. Open one to see the transcript ("What the AI saw" shows the masked text the model got), the customer and shipment, the brand's rules, the TMS jobs with their idempotency keys, and the timeline of every event.
+  - **Claim** marks it yours. **Take over chat** pauses the bot: you write, the customer sees your name, STOP still works. **Hand back** lets the bot answer again; on an item the bot never messaged (high value), it sends the opener.
+  - **Book**: re-attempt, new address, prepaid, or return (RTO), through the same queue and idempotency keys as the bot; the customer gets the same "Booked ✔" message. A failed write shows **Retry** (same key, so it can't double-book). After a refused pincode, book again with a new address. **Close** ends it; if the customer writes later it comes back to the Queue.
+  - **Numbers**: contacted, replied, rescued, needs a person, median time to resolve and to first contact, AI cost (₹ and ₹ per rescue), safety counters, and the RTO cost avoided. That last one is an **estimate**: rescued × ₹150–200 × an assumed share of re-attempts that deliver (`ASSUMED_DELIVERY_SUCCESS`, 0.70 = Ritu's target, not measured), shown at 50 / 70 / 90%. Eval conversations are left out unless you pick them.
+  - **Brands**: per brand, the high-value threshold (COD at or above it goes to the desk with no bot message) and whether prepaid is allowed (off: the bot only offers cash on delivery, and the desk can't book prepaid). Empty threshold = the default `HIGH_VALUE_THRESHOLD`. Brand rules never apply to eval or test-mode conversations. Every change is in **Audit**.
+  - **+ Test NDR** (`DEMO_NDR_ENABLED`): plays the courier. Makes a new NDR on our sandbox key (`POST /v1/sandbox/ndr`) and opens it, then shows the AWB and last 4 with a link to the customer chat. All sandbox NDRs share one phone number, so if you said STOP to one, the next ones are opted out too (the dialog says so). Use a fresh tenant then.
+
+**Run it locally** (two terminals; the pages only work while the API is up)
+
+```bash
+# 1. .env needs CHAT_ENABLED=true DESK_ENABLED=true DESK_PASSWORD=... DEMO_NDR_ENABLED=true (see .env.example).
+#    The API: migrate once (0006), then start it on port 8000 (the pages on localhost call 127.0.0.1:8000)
+cd backend
+.venv/Scripts/alembic upgrade head
+.venv/Scripts/python -m uvicorn app.main:app --port 8000
+
+# 2. The pages: start the file server INSIDE frontend/public (a wrong folder answers 404 to every page)
+cd frontend/public
+../../backend/.venv/Scripts/python -m http.server 5000 --bind 127.0.0.1
+# open http://localhost:5000/desk.html (sign in with any name + DESK_PASSWORD) and http://localhost:5000/chat.html
+```
+
+If a page "does nothing": the API is not running on 8000, or a flag is missing (`/api/desk/login` answers 404), or the file server is in the wrong folder (404 on `desk.html`). Use port 5000 or 8080 (the origins `CORS_ORIGINS` allows by default).
+
+**Smoke test** (real HTTP and WebSockets, the real sandbox, a few paise of Sarvam): run it against a server whose `TMS_API_KEY` is a throwaway tenant, because it books a re-attempt.
+
+```bash
+DESK_PASSWORD=... backend/.venv/Scripts/python eval/run_console_smoke.py --base-url http://127.0.0.1:8000
+```
+
+**Deploy the pages to Firebase Hosting**
+
+```bash
+npm install -g firebase-tools
+firebase login
+cd frontend
+cp .firebaserc.example .firebaserc        # put your Firebase project id in it (the file is git-ignored)
+firebase deploy --only hosting
+```
+
+Then on the server add the Phase 4 lines of `.env.prod.example` to `.env.prod`, with `CORS_ORIGINS=https://<project>.web.app,https://<project>.firebaseapp.com`, and restart the app. Caddy passes WebSockets through as it is. `firebase.json` sets a Content-Security-Policy that only lets the pages talk to the EC2 API; if the API moves, change `connect-src` there and the URL in `js/config.js`.
+
+| Endpoint | When | What |
+|---|---|---|
+| `POST /api/chat/start` | `CHAT_ENABLED=true` | `{"awb", "phone_last4"}` → `{session, conversation_id, messages, state, agent, quick_replies}` |
+| `GET /api/chat/messages?after=` · `POST /api/chat/messages` | same, `Authorization: Bearer <session>` | the messages after an id; `{"text", "after"}` answers after the turn |
+| `WS /ws/chat` | same | first frame `{"type": "auth", "session", "after"}`, then `{"type": "update", ...}` pushes |
+| `POST /api/desk/login` | `DESK_ENABLED=true` and `DESK_PASSWORD` set | `{"name", "password"}` → `{token, name, expires_at}` |
+| `GET /api/desk/conversations` · `GET /api/desk/conversations/{id}` | same, `Authorization: Bearer <token>` | the list (`tab`, `reason`, `language`, `source`, `brand`, `eval`, `q`) and one conversation |
+| `POST /api/desk/conversations/{id}/claim` · `release` · `takeover` · `handback` · `messages` · `actions` | same | desk steps; `actions` takes `{"action": "reattempt|address|prepaid|rto|retry|close", "date", "slot", "address", "reason"}`; 409 says why not |
+| `GET /api/desk/slots` · `GET /api/desk/metrics?eval=&since=&until=&brand=` | same | bookable slots; the numbers |
+| `POST /api/desk/test-ndr` | same + `DEMO_NDR_ENABLED=true` | `{"reason_code", "language", "customer_name", "send_opener"}` |
+| `GET /api/desk/brands` · `PUT /api/desk/brands/{brand}` · `GET /api/desk/audit` | same | `{"high_value_threshold": 2000 or null, "prepaid_allowed": false}` |
+| `WS /ws/desk` | same | first frame `{"type": "auth", "token"}`, then `{"type": "changed", "conversation_id", "kind"}` |
 
 ## Testing with Postman
 
@@ -392,3 +454,18 @@ Two files, both git-ignored and never committed:
 | `INTERNAL_API_ENABLED` | false | `/api/conversations` (start, message, read). On for the laptop, off on EC2 |
 | `INTAKE_ENABLED` | true | read our own key's feed page by page at startup, then the last pages every `POLL_INTERVAL_S` (60) and all of it every `FULL_READ_INTERVAL_S` (3600); `FEED_PER_PAGE` 50 |
 | `PACER_ENABLED` | false | open conversations for stored NDRs, most urgent first: one every `PACER_INTERVAL_S` (3), paused while our key has more than `PACER_MAX_QUEUE` (50) queued writes, at most `PACER_MAX_OPENERS` (0 = no cap). COD at or above `HIGH_VALUE_THRESHOLD` (1500) goes to the desk with no message. Off until customers can answer (Phase 4 web chat) |
+
+**Phase 4 settings.** Defaults shown.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `CHAT_ENABLED` | false | the customer chat API and `/ws/chat` |
+| `DESK_ENABLED` | false | the desk console API and `/ws/desk`; stays off unless `DESK_PASSWORD` is set too |
+| `DESK_PASSWORD` | (none) | the shared desk password; each agent signs in with their own name |
+| `DESK_TOKEN_SECRET` | (random per start) | signs the desk and chat tokens; set it so a restart doesn't sign everyone out |
+| `DESK_TOKEN_TTL_S` · `CHAT_SESSION_TTL_S` | 43200 · 86400 | how long a desk sign-in and a chat session last |
+| `CHAT_MAX_MISSES` · `CHAT_LOCKOUT_S` | 5 · 900 | wrong AWB / last-4 pairs before that AWB is locked, and for how long |
+| `LOGIN_MAX_MISSES` | 10 | wrong desk passwords per IP before a lock (`CHAT_LOCKOUT_S`) |
+| `CORS_ORIGINS` | localhost:5000 / 8080 | sites allowed to call the API from a browser (comma separated, no `*`); also the WebSocket origin check |
+| `DEMO_NDR_ENABLED` | false | the desk's "+ Test NDR" button |
+| `RTO_COST_MIN_INR` · `RTO_COST_MAX_INR` · `ASSUMED_DELIVERY_SUCCESS` | 150 · 200 · 0.70 | the RTO-cost estimate on the Numbers page (0.70 is Ritu's target, not a measurement) |

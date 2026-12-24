@@ -6,6 +6,11 @@ With our own key (TMS_API_KEY): the feed reader (INTAKE_ENABLED) and the pacer (
 Routers: every one is mounted only when its env flag is set (otherwise its paths are 404):
 INTERNAL_API_ENABLED (/api/conversations), EVAL_HOOKS_ENABLED, TEST_MODE_ENABLED. With test mode
 on and the internal API off, only test conversations can be answered at /api/conversations/{id}/messages.
+
+Phase 4: CHAT_ENABLED (/api/chat, /ws/chat: the customer page) and DESK_ENABLED + DESK_PASSWORD
+(/api/desk, /ws/desk: the console). Both pages are static files on Firebase, so CORS allows the
+origins in CORS_ORIGINS (no "*"). The live hub is told about every saved step (engine.on_change),
+and the brand rules store feeds the engine and the pacer (read at use time).
 """
 
 import logging
@@ -14,22 +19,26 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app import logs
 from app.agent.factory import make_agent, make_sarvam
 from app.agent.harness import Agent
-from app.api import conversations, eval as eval_api, test_mode
-from app.api.common import Services
+from app.api import chat, conversations, desk, eval as eval_api, test_mode
+from app.api.common import Services, WebState
+from app.auth import Signer, TryLimiter
 from app.clock import Clock
 from app.config import Settings, get_settings
 from app.db import make_engine, make_sessionmaker
+from app.desk.brands import BrandBook
 from app.engine.engine import Engine, EngineConfig
 from app.engine.escalation import make_escalation
 from app.engine.timers import SilenceTimers
 from app.intake.feed import FeedReader
 from app.intake.pacer import Pacer
+from app.live.hub import Hub
 from app.rules.silence import SilenceConfig, parse_quiet_hours
 from app.tms.pincodes import PincodeService
 from app.tms.queue import JobQueue
@@ -48,9 +57,21 @@ def create_app(settings: Settings | None = None, *, agent: Agent | None = None,
                             max_reminders=settings.max_reminders, quiet=quiet)
     escalation = make_escalation(settings.no_reply_escalation)
     logs.configure(settings.log_level)
-    for secret in (settings.sarvam_api_key, settings.tms_api_key):
-        if secret is not None:
+    for secret in (settings.sarvam_api_key, settings.tms_api_key, settings.desk_password, settings.desk_token_secret):
+        if secret is not None and secret.get_secret_value():
             logs.add_secret(secret.get_secret_value())
+    desk_password = settings.desk_password.get_secret_value() if settings.desk_password else ""
+    webstate = WebState(
+        signer=Signer(settings.desk_token_secret.get_secret_value() if settings.desk_token_secret else None),
+        hub=Hub(),
+        chat_awb=TryLimiter(settings.chat_max_misses, settings.chat_lockout_s),
+        chat_ip=TryLimiter(settings.chat_max_misses * 4, settings.chat_lockout_s),
+        login_ip=TryLimiter(settings.login_max_misses, settings.chat_lockout_s),
+        origins=settings.cors_origin_list, chat_ttl_s=settings.chat_session_ttl_s,
+        desk_ttl_s=settings.desk_token_ttl_s, desk_password=desk_password or None,
+        demo_ndr=settings.demo_ndr_enabled,
+        rto_cost=(settings.rto_cost_min_inr, settings.rto_cost_max_inr),
+        assumed_success=settings.assumed_delivery_success)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -66,9 +87,12 @@ def create_app(settings: Settings | None = None, *, agent: Agent | None = None,
             model = make_agent(make_sarvam(settings), settings)
         config = EngineConfig(turn_timeout_s=settings.turn_timeout_s, bot_reasons=settings.bot_reason_list,
                               ops_contact=settings.ops_contact, silence=silence)
-        engine = Engine(sm, queue, model, config, clock=clock, pincodes=pincodes,
-                        escalation=escalation) if model is not None else None
-        svc = Services(sm, registry, queue, engine, pincodes=pincodes)
+        brands = BrandBook(sm, settings.high_value_threshold)
+        engine = Engine(sm, queue, model, config, clock=clock, pincodes=pincodes, escalation=escalation,
+                        brand_rules=brands.rules) if model is not None else None
+        if engine is not None:
+            engine.on_change = webstate.hub.changed  # the live pages (CH-01)
+        svc = Services(sm, registry, queue, engine, pincodes=pincodes, brands=brands)
         app.state.services = svc
         timers = feed = pacer = None
         try:
@@ -97,7 +121,8 @@ def create_app(settings: Settings | None = None, *, agent: Agent | None = None,
                               open_since=lambda: feed.last_full_read_started_at,
                               interval_s=settings.pacer_interval_s, max_queue=settings.pacer_max_queue,
                               max_openers=settings.pacer_max_openers,
-                              high_value_threshold=settings.high_value_threshold, quiet=quiet, clock=clock)
+                              high_value_threshold=settings.high_value_threshold, quiet=quiet, clock=clock,
+                              brand_rules=brands.rules)
                 pacer.start()
                 svc.pacer = pacer
         except Exception as exc:  # noqa: BLE001 - keep serving /health, which reports the problem
@@ -119,6 +144,12 @@ def create_app(settings: Settings | None = None, *, agent: Agent | None = None,
 
     app = FastAPI(title="Dellivery NDR rescue", lifespan=lifespan)
     app.state.settings = settings
+    app.state.web = webstate
+    if settings.cors_origin_list:
+        app.add_middleware(CORSMiddleware, allow_origins=list(settings.cors_origin_list), allow_credentials=False,
+                           allow_methods=["GET", "POST", "PUT", "OPTIONS"],
+                           allow_headers=["Authorization", "Content-Type"], max_age=600)
+    app.add_exception_handler(desk.NotLoggedIn, desk.not_logged_in)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(_request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -142,6 +173,14 @@ def create_app(settings: Settings | None = None, *, agent: Agent | None = None,
         app.include_router(eval_api.router)
     if settings.test_mode_enabled:
         app.include_router(test_mode.router)
+    if settings.chat_enabled:
+        app.include_router(chat.router)
+        app.include_router(chat.socket_router)
+    if settings.desk_enabled and desk_password:
+        app.include_router(desk.router)
+        app.include_router(desk.socket_router)
+    elif settings.desk_enabled:
+        log.warning("DESK_ENABLED is set but DESK_PASSWORD is empty: the desk console stays off")
     return app
 
 

@@ -19,7 +19,7 @@ from app.db import make_sessionmaker
 from app.models import Ndr, TmsKey
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
-TABLES = "costs, events, messages, jobs, conversations, ndrs, opt_outs, tms_keys"
+TABLES = "costs, events, messages, jobs, conversations, ndrs, opt_outs, tms_keys, brands"
 
 
 def get_test_url() -> str:

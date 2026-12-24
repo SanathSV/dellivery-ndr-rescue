@@ -235,3 +235,29 @@ async def test_insisting_on_a_later_day_goes_to_the_desk():
     r = await run(FakeLlm(said(None, call("hand_to_desk", reason="beyond_window"))),
                   turn("no, only Monday", history=hist))
     assert r.effect == Desk("beyond_window")
+
+
+# --- numbers the model types itself (24 Dec web chat: a pincode said in Telugu words) ----------------
+
+
+async def test_a_number_the_model_typed_itself_is_sent_back():
+    llm = FakeLlm(said("Got it: PIN 560 100. What is your flat number?"),
+                  said("Please type your pincode in digits."))
+    r = await run(llm, turn("new pin code is five six zero one zero zero"))
+    assert r.guards == ["typed_number"] and r.reply.text == "Please type your pincode in digits."
+
+
+async def test_placeholders_and_the_order_amount_are_not_typed_numbers():
+    inp = turn("my pincode is 560100")
+    inp.facts = Facts("CUSTOMER_NOT_REACHABLE", "Plum", "Face wash", "12,499", 1)
+    for text in ("Thanks, I have pincode [PIN1]. What is your flat number?",
+                 "Your Plum order of Rs 12,499 (Rs 12499 cash) is waiting. Which day suits you?"):
+        r = await run(FakeLlm(said(text)), inp)
+        assert r.guards == [] and r.reply.text == text
+
+
+async def test_the_model_is_told_what_each_customer_number_is_never_its_digits():
+    inp = turn("It's 560100, flat 12")
+    context = Agent.messages_for(inp)[1]["content"]
+    assert "- [PIN1] = a 6-digit pincode" in context and "- [N1] = a 2-digit number" in context
+    assert "560100" not in context and "12" not in context.split("numbers the customer typed")[1]

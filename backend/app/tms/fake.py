@@ -47,6 +47,9 @@ import httpx
 from app.clock import Clock, SystemClock, to_ist
 
 FAULT_KINDS = {"500", "timeout", "lost", "429", "connect"}
+# Every NDR the real sandbox makes with POST /v1/sandbox/ndr has the same phone (verified 23-24 Dec).
+SANDBOX_PHONE = "9876500042"
+SANDBOX_LANGUAGES = ("en", "hi", "ta")
 _SLOTS = {"morning", "afternoon", "evening"}
 _WRITE = re.compile(r"^/v1/shipments/(?P<awb>[^/]+)/(?P<action>[a-z-]+)$")
 _SHIPMENT = re.compile(r"^/v1/shipments/(?P<awb>[^/]+)$")
@@ -214,9 +217,27 @@ class FakeTms:
             return self._get_shipment(unquote(m["awb"]))
         if request.method == "GET" and (m := _PINCODE.match(path)):
             return await self._get_pincode(unquote(m["pin"]))
+        if request.method == "POST" and path == "/v1/sandbox/ndr":
+            return self._sandbox_ndr(body or {})
         if request.method == "POST" and (m := _WRITE.match(path)):
             return await self._write(unquote(m["awb"]), m["action"], body or {}, record)
         raise NotImplementedError(f"fake TMS does not implement {request.method} {path}")
+
+    def _sandbox_ndr(self, body: dict[str, Any]) -> httpx.Response:
+        """POST /v1/sandbox/ndr: a new NDR in the feed format, 201 (shape checked 24 Dec, Phase 4)."""
+        reason, lang = body.get("reason_code"), body.get("language", "en")
+        if not reason or lang not in SANDBOX_LANGUAGES:
+            return _error(422, "BAD_REQUEST", "reason_code and language (en, hi, ta) are required")
+        n = len(self.feed) + 1
+        ndr = {"ndr_id": f"NDRS{n:08X}", "awb": f"DLVS{n:08X}", "brand": "Wakefit", "reason_code": reason,
+               "courier_remark": "Phone switched off, no answer at door", "attempt_no": 2,
+               "attempted_at": self.clock.now().isoformat(), "payment_mode": "COD", "cod_amount": 399,
+               "customer": {"name": body.get("customer_name") or "Asha Verma", "phone": SANDBOX_PHONE,
+                            "preferred_language": lang},
+               "address": {"line1": "108, Civil Lines", "city": "Mumbai", "pincode": "400013"},
+               "items": [{"sku": "SKU8413", "name": "Kurta", "qty": 1}]}
+        self.add_ndr(ndr)
+        return httpx.Response(201, json=copy.deepcopy(ndr))
 
     # --- reads -------------------------------------------------------------------
 

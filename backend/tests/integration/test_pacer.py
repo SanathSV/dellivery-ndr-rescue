@@ -168,3 +168,20 @@ async def test_nothing_before_the_first_full_read(rig):
     await asyncio.sleep(0.1)
     assert await rig.opened() == []
     await p.stop()
+
+
+async def test_a_brand_threshold_decides_high_value(rig):
+    """D15: the brand's own threshold, read when the NDR is picked (a lower one sends a ₹399 COD to the desk)."""
+    from decimal import Decimal
+
+    from app.rules.brands import BrandRules, defaults
+
+    async def rules(brand):
+        return BrandRules(Decimal(300), custom=True) if brand == "Plum" else defaults(1500)
+
+    await rig.add([ndr(1, "FUTURE_DELIVERY_REQUESTED", cod=399)])
+    p = rig.pacer(brand_rules=rules)
+    assert await p.tick() == EMPTY  # the desk item doesn't use the pace; nothing else to open
+    async with rig.sm() as s:
+        conv = (await s.scalars(select(Conversation))).one()
+    assert (conv.state, conv.desk_reason) == ("desk", "high_value") and p.stats.high_value == 1

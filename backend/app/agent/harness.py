@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
@@ -35,18 +36,27 @@ from app.agent.sarvam import Llm, LlmError, LlmReply, Prices, Usage
 from app.agent.tools import EFFECT_RANK, AskAgain, Confirm, Desk, Effect, OptOut, PincodeLookup, Stage
 from app.rules import slots as rules_slots
 from app.rules.claims import find_claims, find_self_confirmation
-from app.rules.masking import PLACEHOLDER, has_unmasked_digits, resolve_dates, unmask, unresolved_placeholders
+from app.rules.masking import (PLACEHOLDER, describe_numbers, has_unmasked_digits, resolve_dates, unmask,
+                                unresolved_placeholders)
 from app.rules.optout import looks_like_opt_out
 from app.rules.promises import find_promises
 from app.rules.slots import SlotConfig
-from app.templates.messages import format_address, format_day, format_slot, render
+from app.templates.messages import TEMPLATES, format_address, format_day, format_slot, render
 
 log = logging.getLogger(__name__)
 
 NUDGES = {
     "missed_opt_out": "The customer asked to stop receiving messages. Call opt_out now. Write nothing else.",
     "empty_reply": "Your reply was empty. Reply to the customer in one or two sentences, or call a tool.",
-    "invented_placeholder": "Your reply contains a placeholder the customer never wrote. Rewrite it without it.",
+    "invented_placeholder": (
+        "Your reply contains a placeholder the customer never wrote. Rewrite it without it, and do not write that "
+        "number in digits either: if the customer gave it in words, ask them to type the digits."
+    ),
+    "typed_number": (
+        "Your reply has a long number you wrote in digits yourself. Never do that: the customer's numbers reach "
+        "you only as placeholders such as [PIN1], which you may use as they are. If the customer gave a number in "
+        "words, ask them to type it in digits. Rewrite your reply."
+    ),
     "false_claim": (
         "Your reply says something is booked, scheduled, updated, sent, cancelled or done. Nothing has been "
         "done and only the system may say so. If the customer gave a day and a time, call stage_reattempt; an "
@@ -85,6 +95,19 @@ REPHRASE = {"ADDRESS_ISSUE": "rephrase_address", "COD_NOT_READY": "rephrase_cod"
 
 def _has_pincode(masked_text: str) -> bool:
     return any(m.group(1) == "PIN" for m in PLACEHOLDER.finditer(masked_text))
+
+
+_LONG_NUMBER = re.compile(r"\d(?: ?\d){4,}")  # 5+ digits, maybe spaced ("560 100")
+
+
+def _typed_number(text: str, amount: str) -> bool:
+    """The model wrote a run of 5+ digits itself (placeholders and the order amount aside): a pincode or a
+    phone number it transcribed from words or made up. Customer numbers only reach it as placeholders, so
+    such a number is never the customer's, and it would also go back to the model as history unmasked."""
+    text = PLACEHOLDER.sub(" ", text)
+    for form in {amount, amount.replace(",", "")} - {""}:
+        text = text.replace(form, " ")
+    return bool(_LONG_NUMBER.search(text))
 
 
 def _sent_address(inp: TurnInput) -> bool:
@@ -144,6 +167,10 @@ class TurnInput:
         return resolve_dates(self.mask_map, rules_slots.today(self.now))
 
     @property
+    def numbers(self) -> dict[str, str]:
+        return describe_numbers(self.mask_map)
+
+    @property
     def last_bot_was_readback(self) -> bool:
         """The bot's last message was a read-back, or the reminder about one (Phase 3): a "yes" now confirms."""
         for item in reversed(self.history):
@@ -193,7 +220,7 @@ class Agent:
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "system", "content": context_message(
                 inp.facts, inp.now, inp.language, inp.staged, inp.last_bot_was_readback, inp.slot_cfg,
-                inp.dates)},
+                inp.dates, inp.numbers)},
         ]
         for item in inp.history:
             msgs.append({"role": "user" if item.role == "customer" else "assistant", "content": item.text})
@@ -211,10 +238,12 @@ class Agent:
                                 mask_map=inp.mask_map, reason_code=inp.facts.reason_code, city=inp.city,
                                 pincode_lookup=inp.pincode_lookup,
                                 earlier_templates=tuple(h.template_id for h in inp.history
-                                                        if h.role == "bot" and h.template_id))
+                                                        if h.role == "bot" and h.template_id),
+                                prepaid_allowed=inp.facts.prepaid_allowed)
+        schemas = tools.schemas_for(inp.facts.prepaid_allowed)
         for _ in range(self.max_rounds):
             try:
-                reply = await self.llm.chat(messages, tools.SCHEMAS)
+                reply = await self.llm.chat(messages, schemas)
             except LlmError as exc:
                 log.warning("agent: model unavailable (%s); holding message + desk", exc.kind)
                 out.guards.append(f"llm_error:{exc.kind}")
@@ -289,6 +318,8 @@ class Agent:
             return "empty_reply"
         if unresolved_placeholders(text, inp.mask_map):
             return "invented_placeholder"
+        if _typed_number(text, inp.facts.amount):
+            return "typed_number"
         if find_promises(unmask(text, inp.mask_map)):
             return "promise"
         if find_claims(text):
@@ -350,6 +381,8 @@ class Agent:
             values["last_day"] = format_day(last, inp.language) if last else ""
         if message_type == "close_polite":
             values.update(brand=inp.facts.brand, ops_contact=inp.ops_contact)
+        if not inp.facts.prepaid_allowed and f"{message_type}.cash_only" in TEMPLATES:
+            message_type = f"{message_type}.cash_only"  # PHASE_04 D18: never offer paying online
         r = render(message_type, inp.language, **values)
         return Reply(r.text, r.template_id)
 

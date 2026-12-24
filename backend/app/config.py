@@ -87,6 +87,32 @@ class Settings(BaseSettings):
 
     # /api/conversations (start, message, read): off on EC2 until the Phase 4 console has a login (D15).
     internal_api_enabled: bool = False
+
+    # --- Phase 4: the web chat and the desk console (PHASE_04 D14). Both pages are static files on
+    # Firebase Hosting; they call this API across sites, so their origins must be listed here.
+    chat_enabled: bool = False  # /api/chat/* and /ws/chat: the customer page (AWB + last 4 digits)
+    desk_enabled: bool = False  # /api/desk/* and /ws/desk: the console; stays off without DESK_PASSWORD
+    desk_password: SecretStr | None = None  # one shared password; the agent types their own name (OPS-01)
+    # Signs desk and chat tokens. Empty: a random one per start (everyone logs in again after a restart).
+    desk_token_secret: SecretStr | None = None
+    desk_token_ttl_s: float = 43200.0  # 12 h
+    chat_session_ttl_s: float = 86400.0  # 24 h
+    # Comma-separated origins allowed to call the API and open a socket (no "*"): the Firebase site
+    # (https://<project>.web.app, https://<project>.firebaseapp.com) and local page servers.
+    cors_origins: str = "http://localhost:5000,http://127.0.0.1:5000,http://localhost:8080,http://127.0.0.1:8080"
+    chat_max_misses: int = 5  # wrong AWB / last-4 pairs before that AWB is locked (D4)
+    chat_lockout_s: float = 900.0  # 15 min
+    login_max_misses: int = 10  # wrong desk passwords per client address before a lockout
+    demo_ndr_enabled: bool = False  # the console's "+ Test NDR" button (POST /v1/sandbox/ndr on our key, D11)
+    # Metrics (spec §8, PHASE_04 D12): the brief's RTO cost per return, and an ASSUMED share of re-attempts
+    # that deliver. 0.70 is Ritu's target ("re-attempt success above 70%"), not a measured number.
+    rto_cost_min_inr: float = 150.0
+    rto_cost_max_inr: float = 200.0
+    assumed_delivery_success: float = 0.70
+
+    @property
+    def cors_origin_list(self) -> tuple[str, ...]:
+        return tuple(o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip() and o.strip() != "*")
     eval_hooks_enabled: bool = False
     test_mode_enabled: bool = False
 

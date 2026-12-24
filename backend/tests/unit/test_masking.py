@@ -103,3 +103,11 @@ def test_every_gold_pincode_is_typed_as_pin(samples):
             _, mapping = masking.mask(t, mapping)
         pin_values = {v for k, v in mapping.items() if k.startswith("[PIN")}
         assert pins <= pin_values, (s["conversation_id"], pins, mapping)
+
+
+def test_describe_numbers_gives_kind_and_length_never_digits():
+    _, m = masking.mask("pin 560100, wrong one 56010, flat 12, call 98765 43210, on 25 dec", today=None)
+    d = masking.describe_numbers(m)
+    assert d == {"[PIN1]": "a 6-digit pincode", "[PIN2]": "a 5-digit number (one digit short for a pincode)",
+                 "[N1]": "a 2-digit number", "[N2]": "a 2-digit number", "[PHONE1]": "a phone number"}
+    assert not any(value in " ".join(d.values()) for value in m.values())

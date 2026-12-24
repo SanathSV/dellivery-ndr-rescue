@@ -501,6 +501,55 @@ TEMPLATES: dict[str, dict[str, str]] = {
             "செய்திகளை நிறுத்த STOP என்று அனுப்புங்கள்."
         ),
     },
+    # --- Phase 4: a brand that switched paying online off (PHASE_04 D18): the same messages, cash only.
+    "opener.COD_NOT_READY.cash_only": {
+        "en": (
+            "Hi {name}, this is Dellivery about your {brand} order ({item}, ₹{amount} cash on "
+            "delivery). The delivery couldn't be completed because the cash wasn't ready. Tell us a day "
+            "(up to {last_day}) when you'll have the cash, and morning, afternoon or evening. "
+            "Reply STOP to opt out."
+        ),
+        "hinglish": (
+            "Namaste {name}, Dellivery se message. Aapka {brand} order ({item}, ₹{amount} cash on "
+            "delivery) deliver nahi ho paaya kyunki cash tayyar nahi tha. Woh din batayein ({last_day} tak) "
+            "jab cash tayyar hoga, aur subah, dopahar ya shaam. Messages band karne ke liye STOP likhein."
+        ),
+        "hi": (
+            "नमस्ते {name}, Dellivery की ओर से संदेश। आपका {brand} ऑर्डर ({item}, ₹{amount} कैश ऑन "
+            "डिलीवरी) डिलीवर नहीं हो पाया क्योंकि नकद तैयार नहीं था। वह दिन बताइए ({last_day} तक) जब नकद "
+            "तैयार होगा, और सुबह, दोपहर या शाम। संदेश बंद करने के लिए STOP लिखें।"
+        ),
+        "ta": (
+            "வணக்கம் {name}, Dellivery-இலிருந்து செய்தி. பணம் தயாராக இல்லாததால் உங்கள் {brand} ஆர்டர் "
+            "({item}, ₹{amount} கேஷ் ஆன் டெலிவரி) டெலிவரி ஆகவில்லை. பணம் தயாராக இருக்கும் நாளை "
+            "({last_day} வரை), காலை, மதியம் அல்லது மாலை என்று சொல்லுங்கள். "
+            "செய்திகளை நிறுத்த STOP என்று அனுப்புங்கள்."
+        ),
+    },
+    "reminder.COD_NOT_READY.cash_only": {
+        "en": (
+            "A quick reminder from Dellivery about your {brand} order ({item}). Tell us a day (up to {last_day}) "
+            "when the cash will be ready. Reply STOP to opt out."
+        ),
+        "hinglish": (
+            "Dellivery se ek reminder: aapka {brand} order ({item}). Woh din batayein ({last_day} tak) jab cash "
+            "tayyar hoga. Messages band karne ke liye STOP likhein."
+        ),
+        "hi": (
+            "Dellivery की ओर से याद दिला रहे हैं: आपका {brand} ऑर्डर ({item})। वह दिन बताइए ({last_day} तक) जब "
+            "नकद तैयार होगा। संदेश बंद करने के लिए STOP लिखें।"
+        ),
+        "ta": (
+            "Dellivery-இலிருந்து ஒரு நினைவூட்டல்: உங்கள் {brand} ஆர்டர் ({item}). பணம் தயாராக இருக்கும் நாளை "
+            "({last_day} வரை) சொல்லுங்கள். செய்திகளை நிறுத்த STOP என்று அனுப்புங்கள்."
+        ),
+    },
+    "rephrase_cod.cash_only": {
+        "en": "Sorry, I didn't get that. Which day (up to {last_day}) will the cash be ready: morning, afternoon or evening?",
+        "hinglish": "Maaf kijiye, samajh nahi aaya. Kis din ({last_day} tak) cash tayyar hoga: subah, dopahar ya shaam?",
+        "hi": "क्षमा करें, समझ नहीं आया। किस दिन ({last_day} तक) नकद तैयार होगा: सुबह, दोपहर या शाम?",
+        "ta": "மன்னிக்கவும், புரியவில்லை. எந்த நாள் ({last_day} வரை) பணம் தயாராக இருக்கும்: காலை, மதியம் அல்லது மாலை?",
+    },
     "reminder.CUSTOMER_REFUSED": {
         "en": (
             "A quick reminder from Dellivery about your {brand} order ({item}). Do you still want it? If yes, "
