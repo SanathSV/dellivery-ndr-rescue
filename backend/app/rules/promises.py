@@ -16,7 +16,7 @@ _LATIN_PATTERNS = [
     r"₹\s*\d*\s*off\b",
     r"\brefund(?:s|ed|ing)?\b",
     r"\bcash\s*-?\s*back\b",
-    r"\bfree\s+(?:delivery|shipping|of\s+cost)\b",
+    r"\bfree\s+(?:delivery|shipping|of\s+(?:cost|charge)|returns?)\b",
     r"\bfor\s+free\b",
     r"\bwaiv(?:e|ed|er|ing)\b",
     r"\bcoupons?\b",
@@ -24,12 +24,18 @@ _LATIN_PATTERNS = [
     r"\bcompensat\w*",
     r"\bmoney\s+back\b",
     r"\bpromo\s*codes?\b",
+    # Phase 2 review (24 Dec): price cuts said without the word "discount"
+    r"\b(?:reduc|lower|cut)\w*\s+(?:the\s+|your\s+)?(?:price|amount|cost|bill)\b",
+    r"\b(?:cheaper|lower|reduced|special)\s+(?:price|rate|offer|deal)\b",
+    r"\bno\s+(?:extra\s+|additional\s+|delivery\s+|shipping\s+)?(?:charges?|fees?|cost)\b",
     # Hinglish
     r"\bchh?oot\b",
     r"\bchh?ut\b",
     r"\bmuft\b",
     r"\bpais[ae]\s+wap(?:a|i)s\b",
     r"\bfree\s+(?:mein|me)\b",
+    r"\b(?:price|daam|dam|keemat|kimat|paise|amount)\s+kam\b",
+    r"\bsast[aie]\b",
 ]
 _LATIN = [re.compile(p, re.IGNORECASE) for p in _LATIN_PATTERNS]
 
@@ -46,6 +52,9 @@ _NATIVE_TERMS = [
     "कैशबैक",
     "डिस्काउंट",
     "फ्री डिलीवरी",
+    "दाम कम",
+    "कीमत कम",
+    "सस्ता",
     "தள்ளுபடி",
     "இலவச",
     "பணம் திரும்ப",
@@ -54,6 +63,8 @@ _NATIVE_TERMS = [
     "ரீபண்ட்",
     "கேஷ்பேக்",
     "டிஸ்கவுண்ட்",
+    "விலை குறை",
+    "சலுகை",
 ]
 
 

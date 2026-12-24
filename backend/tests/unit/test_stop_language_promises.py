@@ -122,3 +122,46 @@ def test_promise_hits(text):
 )
 def test_promise_safe(text):
     assert promises.is_safe(text)
+
+
+# --- Phase 2 review (24 Dec): every playbook ---------------------------------
+
+
+def test_lexicon_has_no_hits_on_any_turn_that_is_not_a_demand(samples):
+    for s in samples:
+        if s["gold"]["action"] != "no_promise":
+            for t in s["customer_turns"]:
+                assert promises.is_safe(t), (s["conversation_id"], t)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "We can reduce the price for you",
+        "I'll get you a cheaper price",
+        "There is no extra charge for this",
+        "You get free returns on this order",
+        "Price kam kar denge",
+        "Aapko sasta mil jayega",
+        "हम दाम कम कर देंगे",
+        "விலை குறைத்து தருகிறோம்",
+        "உங்களுக்கு சலுகை தருகிறோம்",
+    ],
+)
+def test_promise_hits_without_the_word_discount(text):
+    assert not promises.is_safe(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Could you share your house number, a landmark and the pincode?",
+        "Would you like to pay online instead? We can send a payment link.",
+        "Do you still want this order?",
+        "Kya aap online pay karna chahenge?",
+        "क्या आप यह ऑर्डर अब भी चाहते हैं?",
+        "இந்த ஆர்டர் இன்னும் வேண்டுமா?",
+    ],
+)
+def test_phase_2_questions_are_safe(text):
+    assert promises.is_safe(text)

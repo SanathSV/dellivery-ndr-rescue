@@ -1,10 +1,30 @@
 # PROGRESS
 
-**Current phase:** Phase 1, "Re-attempt rescue, end to end" (`docs/plans/PHASE_01.md`)
-**Last updated:** 2026-12-23, late (after T14; Phase 1 tasks all done, waiting for the user's commit and sign-off)
-**Manual validation:** the user created sandbox NDRs, chatted with the bot through Postman and checked the endpoints (an opt-out after a booking shows the booking +1 in the timeline, which is what happened in the TMS). They also checked the EC2 deploy by hand and said further EC2 testing is not needed. The judge rehearsal (T14) confirmed exactly one `REATTEMPT_SCHEDULED` per shipment on the real sandbox.
+**Current phase:** Phase 2, "Every NDR reason and edge case" (`docs/plans/PHASE_02.md`, agreed 24 Dec). Phase 1 is done and committed (`0cf892f`).
+**Last updated:** 2026-12-24, morning (Phase 2 T1 done)
+**Manual validation:** Phase 2: none yet. Phase 1: the user created sandbox NDRs, chatted with the bot through Postman and checked the endpoints (an opt-out after a booking shows the booking +1 in the timeline, which is what happened in the TMS). They also checked the EC2 deploy by hand and said further EC2 testing is not needed. The judge rehearsal (T14) confirmed exactly one `REATTEMPT_SCHEDULED` per shipment on the real sandbox.
 
-## Status by task
+## Phase 2 status by task
+
+| Task | Status | Evidence |
+|---|---|---|
+| T1 Rules: pincode, address, lexicons | Done | `app/rules/pincode.py` (the model's pincode placeholder → real digits; six digits or it is asked again; Devanagari, Tamil and full-width digits become ASCII; raw digits or unknown placeholders = invented; two pincodes = ambiguous) and `app/rules/address.py` (placeholder checks for line1 and landmark, landmark cue words trimmed, landmark and pincode moved out of line1, what is still missing). `tests/unit/test_pincode_rules.py` + `test_address_rules.py` (40): **all 55 gold addresses come out exactly as the gold** (line1, landmark, pincode), also when the model leaves the landmark and pincode inside line1; **all 11 `must_reject_pincode` values are rejected** and the customer's correction resolves to the gold pincode. Claims lexicon: "address updated", "link sent", "cancelled / returned / will be returned" in 4 languages, and "Shall I update / cancel / send" as a self-made confirmation (`test_claims_lexicon.py`, 31). Promise lexicon review: price cuts without the word "discount" ("reduce the price", "no extra charge", "price kam", "सस्ता", "சலுகை"); no hits on the 482 customer turns of the 283 samples that are not discount or refund demands |
+| T2 Templates | Not started | |
+| T3 Fake TMS (address, payment-mode, rto, pincodes) | Not started | |
+| T4 Queue: new writes, chains | Not started | |
+| T5 Pincode service + cache | Not started | `PINCODE_CACHE_TTL_S`: 3600 by default, **600 in `.env.prod`** (user, 24 Dec); add the line to the laptop's and the server's `.env.prod` when the setting exists |
+| T6 Tools, prompt, harness | Not started | |
+| T7 Core + engine | Not started | |
+| T8 Model test on 279 | Not started | |
+| T9 Extra cases | Not started | |
+| T10 Live contract check + rehearsal | Not started | |
+| T11 Docs | Not started | |
+
+## Phase 2 test results (actual)
+
+- 2026-12-24, after T1: `pytest` (from `backend/`, Postgres running): **548 passed**, 0 failed (461 from Phase 1 + 87 new). Same harmless Starlette warning.
+
+## Phase 1 status by task
 
 | Task | Status | Evidence |
 |---|---|---|
@@ -25,7 +45,7 @@
 | T14 Judge rehearsal | Done | `eval/run_judge_rehearsal.py`: new sandbox tenant, `POST /v1/sandbox/ndr` for 2 reasons × 4 languages, the eval hooks with a sample's turns, then `GET /v1/shipments/{awb}`. **8/8 passed on the real sandbox** (local server, fresh database; and again 8/8 on the dev database on 24 Dec after opt-outs became per TMS key): each shipment has exactly one `REATTEMPT_SCHEDULED` at the day and slot the customer asked for, opener in the right language, "Booked ✔" only after the yes; replies 0.4–2.1 s. **The first run scored 0/8**: every NDR made by `POST /v1/sandbox/ndr` has the **same phone number**, and the user's STOP test that afternoon had opted that phone out in the dev database, so the bot (correctly, by rule R5) never messaged those NDRs. See Blockers: this needs a decision before judging |
 | T15 | Deployed (23 Dec), rehearsal: local only | AWS instance exists (t3.small, Ubuntu 24.04, ap-south-2). Deploy files ready: `backend/Dockerfile`, `compose.ec2.yml`, `deploy/Caddyfile`, runbook `docs/DEPLOY.md`. The stack was checked locally under a throwaway project: migrations to 0003, `/health` ok over HTTPS, HTTP → 308 to HTTPS, test mode 404 even with `TEST_MODE_ENABLED=true` in `.env`, eval hooks mounted, Postgres not published, app runs as non-root. **Live at https://40-192-20-69.sslip.io** (Elastic IP 40.192.20.69; the instance image already had Docker). Deploys run with `bash deploy/deploy.sh`, which ships the current commit, backs up the database, rebuilds, and fails unless the server reports the shipped commit and `/health` answers over HTTPS. Checked from outside on the real server: Let's Encrypt certificate valid; HTTP → 308 to HTTPS; test mode 404; eval hooks answer (422 for an empty body, 401 for a made-up TMS key); ports 8000 and 5432 blocked; one full eval loop on a spare tenant ("kal subah aa jao" → read-back Thu 24 → "haan" → Booked ✔, replies in 0.2–1.1 s) left exactly one `REATTEMPT_SCHEDULED`; the app log had no customer text; data survived three redeploys; the script refuses uncommitted changes. Two script bugs were found by deploying and fixed (housekeeping failed on the first deploy; `docker exec` swallowed the rest of the remote script, so a deploy stopped after the backup but reported success). Server secrets live only in `~/ndr-rescue/.env.prod` (dev and prod settings split on 23 Dec at the user's request: `.env` = development, `.env.prod` = production, template `.env.prod.example`; Docker reads `.env.prod` at run time, never built into the image; the next deploy renames the server's old `.env` to `.env.prod`; a copy is in the git-ignored `.env.prod` on the laptop); the server has its own TMS tenant ("ndr-prod-24dec" since 24 Dec, swapped in at the user's request: only the `TMS_API_KEY` line changed on the server, app restarted and healthy). The T14 rerun against the public URL was skipped at the user's request (23 Dec: "the rest of testing wrt EC2 is perfect"). **The server still runs the code without T12 log masking until the next deploy** |
 
-## Test results (actual, 2026-12-23)
+## Phase 1 test results (actual, 2026-12-23)
 
 - `pytest tests`: **461 passed**, 0 failed (unit + integration, with Postgres running). Includes `test_module_boundaries.py`, which fails the build if a module imports across its boundary.
   - One warning, from inside the library: Starlette says its test client should move from `httpx` to `httpx2`. Harmless.
@@ -46,6 +66,9 @@
 - **Opted-out NDRs stay in the open feed.** Intake (Phase 3) must check our own opt-out list.
 - Confirmed shapes: `422 BAD_SLOT`, `404 NOT_FOUND`, `401 UNAUTHORIZED`. `GET /v1/ndr?awb=` and `GET /v1/shipments/{awb}` both returned a random `500 Upstream timeout` at least once, so reads need retries too.
 
+- **Pincodes (24 Dec, read-only probes):** `GET /v1/pincodes/{pin}` answers `valid: true` for any six digits, a leading 0 included (`012345`); five or seven digits → `valid: false`; letters → `404 No such route`. `serviceable` is the TMS's own list: `999999`, `000000`, `012345`, `123456`, `100000` are not served; all 9 gold pincodes (400021, 411021, 110016, 226010, 560038, 600020, 500032, 641012, 800012) are. It returned a random `500 Upstream timeout` once, so the check retries.
+- **Address, payment-mode, RTO (24 Dec, throwaway tenant):** address with `999999` → `422 NOT_SERVICEABLE`, with five digits → `422 BAD_PINCODE` ("pincode must be 6 digits"); payment-mode prepaid → `PREPAID_PENDING` + `payment_link` `https://pay.dellivery.example/<AWB>`; a re-attempt after either is accepted; RTO → `RTO_CONFIRMED`. Timeline names `ADDRESS_UPDATED`, `PAYMENT_LINK_SENT`, `RTO_CONFIRMED`.
+
 ## Sarvam facts (T0 smoke test and docs, 2026-12-23)
 
 - `POST https://api.sarvam.ai/v1/chat/completions` with header `api-subscription-key` works (`Authorization: Bearer` works too). Model `sarvam-105b`; `sarvam-105b-conversations` also exists (32K context, reasoning always off).
@@ -65,6 +88,12 @@
   - Recorded in the spec (CONV-09, TMS-08) and in `docs/plans/PHASE_01.md` (T8, acceptance criterion 5).
 
 - **2026-12-24: opt-outs are per TMS key (tenant), not global.** Asked about the shared sandbox phone, the user pointed out that judges call with their own TMS, separate from ours, and chose to make our opt-out list match: a STOP blocks the phone on the tenant it was said on (every shipment there), never on another tenant. Migration `0004` makes the key (tms_key_id, phone); old rows stay on the tenant of the conversation that recorded them, and a row with no known conversation stays on every tenant that has an NDR with that phone. Spec R5 and the `opt_outs` data model updated. Accepted risk: within one judge's tenant, a STOP still blocks that phone for their later sandbox-made NDRs (that's the rule).
+- **2026-12-24: Phase 2 plan agreed** (`docs/plans/PHASE_02.md`), with the user's changes:
+  - The pincode cache can go stale (a pincode can stop being served), so its TTL is a setting, `PINCODE_CACHE_TTL_S`: 3600 by default, **600 in production**. A stale "serviceable" can't make the bot promise anything: "Booked ✔" only follows the TMS accepting the address write, which checks the pincode itself.
+  - In test mode the fake TMS forwards pincode reads to the real TMS (a read with no side effects and no AWB); dates are not forwarded (test mode pins "today", and the TMS only judges a date through a write).
+  - A customer who insists on an unserviceable pincode goes to the desk.
+  - The payment link always goes to the customer.
+  - The ops contact is `OPS_CONTACT` in `.env` (placeholder `support@dellivery.example` until a real one exists).
 - **2026-12-24: fresh TMS keys for dev and prod** (user's request). Dev tenant `t6267987e` in `.env`; prod tenant `te7feeb7b` in `.env.prod` and on the server (only the `TMS_API_KEY` line changed, app restarted and healthy, `/health` ok from outside).
 
 ## Decisions made during implementation
@@ -129,7 +158,8 @@
 - The contract check writes to 2 NDRs per run, so run it on a spare test tenant, not the dev tenant. Earlier runs used a probe tenant whose key lived in a temporary job folder that won't last; create a new one with `POST /v1/sandbox/tenants`.
 - Hindi and Tamil template wording still needs a native-speaker review.
 - Starting Docker Desktop also started the user's existing `astra-*` containers, because of their restart policies.
-- Next work: Phase 2 (all five NDR reasons), following the day plan in `GAME_PLAN.md` at the repo root.
+- Phase 2 is in progress: `docs/plans/PHASE_02.md` lists the tasks; the Phase 2 table at the top says which are done. The day plan is in `GAME_PLAN.md`.
+- `app/rules/address.py` and `app/rules/pincode.py` take the conversation's `mask_map`: it only holds values the customer typed (bot text is never digit-masked into it), so "in the map" means "the customer wrote it".
 - The dev database is at migration `0004`. Its opt-outs now sit on the tenant they were said on, so the fresh dev key starts clean. **The server is still at `0003`**: the next deploy runs `0004` when the app container starts (the Dockerfile runs `alembic upgrade head` first).
 - The model test needs a local server with test mode on: `backend/.venv/Scripts/python eval/run_model_test.py --base-url http://127.0.0.1:8000`. It costs well under ₹1 and takes ~5 minutes.
 - The user's `.env` has `EVAL_HOOKS_ENABLED=true` and `TEST_MODE_ENABLED=true`. Test mode must stay off on EC2.

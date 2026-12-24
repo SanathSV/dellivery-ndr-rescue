@@ -21,8 +21,18 @@ _LATIN_PATTERNS = [
     r"\bhas been (?:arranged|updated|changed|fixed|set)\b",
     r"\bwill be delivered (?:on|tomorrow|today)\b",
     r"\bi(?:'ve| have) (?:arranged|updated|changed|set|fixed)\b",
+    # Phase 2: address, payment link, return (only code says these happened)
+    r"\baddress\s+(?:is\s+|has\s+been\s+|was\s+)?(?:updated|changed|corrected|saved)\b",
+    r"\b(?:payment\s+)?link\s+(?:is\s+|has\s+been\s+|was\s+)?sent\b",
+    r"\bsent\s+(?:you\s+)?(?:the|a)\s+(?:payment\s+|upi\s+)?link\b",
+    r"\bi(?:'ve| have)\s+(?:sent|cancell?ed|initiated|processed|returned)\b",
+    r"\b(?:has\s+been|is|was|got|been)\s+(?:returned|cancell?ed|sent\s+back)\b",
+    r"\bwill\s+be\s+(?:returned|cancell?ed|sent\s+back)\b",
+    r"\breturn\s+(?:is\s+|has\s+been\s+)?(?:initiated|processed|arranged|started)\b",
     # Hinglish
-    r"\b(?:book|confirm|schedule|reschedule|fix|set)\s+(?:ho|kar)\s*(?:gaya|gayi|gai|diya|di|dee|dia)\b",
+    r"\b(?:book|confirm|schedule|reschedule|fix|set|update|change|cancel|return)\s+(?:ho|kar)\s*(?:gaya|gayi|gai|diya|di|dee|dia)\b",
+    r"\bbhej\s+(?:diya|di|dia|dee)\b",
+    r"\b(?:cancel|return|wapas)\s+(?:ho\s+(?:jayega|jaega|jaayega)|kar\s+denge)\b",
     r"\b(?:kar|ho)\s+(?:diya|di)\s+(?:gaya|gayi|hai)\b",
     r"\bkar\s+diya\b",
     r"\bho\s+gay[ai]\s+hai\b",
@@ -43,6 +53,12 @@ _NATIVE_TERMS = [
     "पुष्टि हो गई",
     "रीशेड्यूल",
     "शेड्यूल कर",
+    "अपडेट हो गया",
+    "भेज दिया",
+    "भेज दी",
+    "रद्द हो गया",
+    "रद्द हो जाएगा",
+    "लौटा दिया",
     # Tamil
     "பதிவு செய்யப்பட்டது",
     "பதிவு செய்துவிட்டோம்",
@@ -51,6 +67,14 @@ _NATIVE_TERMS = [
     "மாற்றப்பட்டது",
     "திட்டமிடப்பட்டது",
     "ஏற்பாடு செய்யப்பட்டது",
+    "புதுப்பிக்கப்பட்டது",
+    "அனுப்பப்பட்டது",
+    "அனுப்பிவிட்டோம்",
+    "ரத்து செய்யப்பட்டது",
+    "ரத்து செய்யப்படும்",
+    "ரத்து செய்துவிட்டோம்",
+    "திருப்பி அனுப்பப்படும்",
+    "திருப்பி அனுப்பப்பட்டது",
 ]
 
 
@@ -70,12 +94,12 @@ def find_claims(text: str) -> list[str]:
 _SELF_CONFIRM_LATIN = [
     r"\bjust to confirm\b",
     r"\bto confirm\b",
-    r"\bshould i (?:go ahead|book|confirm|proceed|note|schedule|fix|lock)\b",
-    r"\bshall i (?:go ahead|book|confirm|proceed|note|schedule|fix|lock)\b",
+    r"\bshould i (?:go ahead|book|confirm|proceed|note|schedule|fix|lock|update|change|cancel|return|send)\b",
+    r"\bshall i (?:go ahead|book|confirm|proceed|note|schedule|fix|lock|update|change|cancel|return|send)\b",
     r"\b(?:can|could) you confirm\b",
     r"\bdo you confirm\b",
     r"\bconfirm (?:kar|karein|karo|kijiye|karenge)\b",
-    r"\b(?:book|fix|note|schedule) kar (?:du|doon|dun|dein|de|loon|lu)\b",
+    r"\b(?:book|fix|note|schedule|update|change|cancel|return) kar (?:du|doon|dun|dein|de|loon|lu)\b",
 ]
 _SELF_CONFIRM_LATIN_RE = [re.compile(p, re.IGNORECASE) for p in _SELF_CONFIRM_LATIN]
 _SELF_CONFIRM_NATIVE = ["पुष्टि", "बुक कर दूँ", "बुक कर दूं", "உறுதிப்படுத்த"]
