@@ -1,7 +1,7 @@
 # PHASE_02: Every NDR reason and edge case
 
 **Roadmap:** `docs/PHASES.md`, Phase 2 · **Spec:** `PRODUCT_FEATURES.md` · **Builds on:** Phase 1 (`docs/plans/PHASE_01.md`, results in `PROGRESS.md`)
-**Status:** Agreed 24 Dec 2026, with the user's changes (pincode cache with a TTL setting, 600 s in production; fake TMS forwarding pincode reads; desk when a customer insists on an unserviceable pincode; `OPS_CONTACT` in `.env`). In progress: T1 done (see `PROGRESS.md`).
+**Status:** Agreed 24 Dec 2026, with the user's changes (pincode cache with a TTL setting, 600 s in production; fake TMS forwarding pincode reads; desk when a customer insists on an unserviceable pincode; `OPS_CONTACT` in `.env`). In progress: T1 and T2 done (see `PROGRESS.md`).
 **Time box:** T1–T7 on Thu 24 Dec, T8–T11 by Fri 25 Dec noon (`GAME_PLAN.md`). Cut order if behind: see §8.
 
 ---
@@ -157,7 +157,7 @@ New effect `AskAgain(kind)`, kind `pincode_invalid` | `pincode_not_serviceable`:
 | rto | `{reason}` | `{ndr_id}:rto` | `status = RTO_CONFIRMED` |
 
 **Templates added** (each in en / hi / hinglish / ta; ids like `readback.address.ta`):
-`opener.ADDRESS_ISSUE`, `opener.COD_NOT_READY`, `opener.CUSTOMER_REFUSED`, `readback.address`, `readback.prepaid`, `readback.rto`, `booked_address`, `booked_prepaid` (`{payment_link}`), `payment_link_holding`, `rto_confirmed`, `ask_pincode_again`, `pincode_not_serviceable`, `close_polite` (`{ops_contact}`). The copy of an address read-back that the model sees is rendered with placeholders (`Flat [N1] … [PIN2]`, city `[CITY]`).
+`opener.ADDRESS_ISSUE`, `opener.COD_NOT_READY`, `opener.CUSTOMER_REFUSED`, `readback.address`, `readback.prepaid`, `readback.rto`, `booked_address`, `booked_prepaid` (`{payment_link}`), `payment_link_holding`, `rto_confirmed`, `ask_pincode_again`, `pincode_not_serviceable`, `pincode_not_serviceable_desk` (insisted, or refused at write time), `close_polite` (`{ops_contact}`), `rephrase_address` / `rephrase_cod` / `rephrase_refused` (the model looped; added in T2). The copy of an address read-back that the model sees is rendered with placeholders (`Flat [N1] … [PIN2]`, city `[CITY]`).
 
 **Desk reasons added:** `not_serviceable`, `bad_pincode`, `abusive` (low priority). **Events** stay PII-free: `pincode_checked {valid, serviceable, cached}` (no pincode), `staged {action}`, chain events from the queue.
 

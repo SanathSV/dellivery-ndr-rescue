@@ -17,6 +17,10 @@ VALUES = {
     "amount": "399",
     "last_day": "Fri 25 Dec",
     "slot_text": "Thu 24 Dec, morning (9 AM–12 PM)",
+    "address_text": "Flat 302, Shanti Apartments, Sector 21, near SBI ATM, Pune 411021",
+    "payment_link": "https://pay.dellivery.example/DLVTEST01",
+    "pincode": "41102",
+    "ops_contact": "support@dellivery.example",
 }
 
 ALL = [(t, lang) for t in m.TEMPLATES for lang in m.LANGUAGES]
@@ -90,3 +94,73 @@ def test_format_slot_evening_en():
 )
 def test_format_amount(amount, text):
     assert m.format_amount(amount) == text
+
+
+# --- Phase 2 (PHASE_02 T2) ---------------------------------------------------
+
+PHASE_2_TYPES = [
+    "opener.ADDRESS_ISSUE", "opener.COD_NOT_READY", "opener.CUSTOMER_REFUSED",
+    "readback.address", "readback.prepaid", "readback.rto",
+    "booked_address", "booked_prepaid", "payment_link_holding", "rto_confirmed",
+    "ask_pincode_again", "pincode_not_serviceable", "pincode_not_serviceable_desk", "close_polite",
+    "rephrase_address", "rephrase_cod", "rephrase_refused",
+]
+
+
+def test_phase_2_message_types_exist():
+    assert set(PHASE_2_TYPES) <= set(m.TEMPLATES)
+
+
+def test_every_reason_in_the_data_has_an_opener_that_core_can_fill(ndr_events):
+    # core.py fills openers with exactly these values
+    given = {"name", "brand", "item", "amount", "last_day"}
+    for reason in {e["reason_code"] for e in ndr_events}:
+        for lang in m.LANGUAGES:
+            assert m.fields_of(f"opener.{reason}", lang) <= given, (reason, lang)
+
+
+@pytest.mark.parametrize("t", [t for t in m.TEMPLATES if t.startswith("readback.")])
+def test_every_readback_asks_for_a_yes_or_no(t):
+    words = {"en": "yes or no", "hinglish": "Haan ya nahi", "hi": "हाँ या नहीं", "ta": "ஆம் அல்லது இல்லை"}
+    for lang in m.LANGUAGES:
+        assert words[lang] in m.TEMPLATES[t][lang], (t, lang)
+
+
+def test_the_payment_link_and_the_ops_contact_always_reach_the_customer():
+    for lang in m.LANGUAGES:
+        assert "payment_link" in m.fields_of("booked_prepaid", lang)
+        assert "payment_link" in m.fields_of("payment_link_holding", lang)
+        assert "ops_contact" in m.fields_of("close_polite", lang)
+        assert "address_text" in m.fields_of("booked_address", lang)
+
+
+@pytest.mark.parametrize(
+    "lang, expected",
+    [
+        ("en", "Flat 302, Shanti Apartments, Sector 21, near SBI ATM, Pune 411021"),
+        ("hinglish", "Flat 302, Shanti Apartments, Sector 21, SBI ATM ke paas, Pune 411021"),
+        ("hi", "Flat 302, Shanti Apartments, Sector 21, SBI ATM के पास, Pune 411021"),
+        ("ta", "Flat 302, Shanti Apartments, Sector 21, SBI ATM அருகில், Pune 411021"),
+    ],
+)
+def test_format_address(lang, expected):
+    assert m.format_address("Flat 302, Shanti Apartments, Sector 21", "SBI ATM", "Pune", "411021", lang) == expected
+
+
+def test_format_address_without_a_landmark_or_city():
+    assert m.format_address("House 14, 2nd Cross", "", None, "411021", "en") == "House 14, 2nd Cross, 411021"
+
+
+def test_the_models_copy_of_an_address_readback_has_no_digits():
+    address = m.format_address("Flat [N1], Shanti Apartments, Sector [N2]", "SBI ATM", "[CITY]", "[PIN1]", "ta")
+    r = m.render("readback.address", "ta", brand="Wakefit", address_text=address, slot_text="[SLOT]")
+    assert not has_unmasked_digits(r.text)
+
+
+def test_the_ops_contact_is_a_setting_with_a_placeholder_default(monkeypatch):
+    from app.config import Settings
+
+    monkeypatch.delenv("OPS_CONTACT", raising=False)
+    assert Settings(_env_file=None).ops_contact == "support@dellivery.example"
+    monkeypatch.setenv("OPS_CONTACT", "help@example.org")
+    assert Settings(_env_file=None).ops_contact == "help@example.org"

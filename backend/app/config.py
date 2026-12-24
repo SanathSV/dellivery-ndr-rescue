@@ -49,6 +49,10 @@ class Settings(BaseSettings):
     # CH-03 / CH-04: a turn answers within this many seconds, else with the holding message.
     turn_timeout_s: float = 60.0
 
+    # Shown to the customer in the polite close (abuse, PHASE_02 D8). No real contact exists yet
+    # (24 Dec 2026); `.example` matches the sandbox's own payment-link domain. Replace in .env.
+    ops_contact: str = "support@dellivery.example"
+
     eval_hooks_enabled: bool = False
     test_mode_enabled: bool = False
 

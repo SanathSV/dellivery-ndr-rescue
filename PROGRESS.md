@@ -1,7 +1,7 @@
 # PROGRESS
 
 **Current phase:** Phase 2, "Every NDR reason and edge case" (`docs/plans/PHASE_02.md`, agreed 24 Dec). Phase 1 is done and committed (`0cf892f`).
-**Last updated:** 2026-12-24, morning (Phase 2 T1 done)
+**Last updated:** 2026-12-24, morning (Phase 2 T1 and T2 done)
 **Manual validation:** Phase 2: none yet. Phase 1: the user created sandbox NDRs, chatted with the bot through Postman and checked the endpoints (an opt-out after a booking shows the booking +1 in the timeline, which is what happened in the TMS). They also checked the EC2 deploy by hand and said further EC2 testing is not needed. The judge rehearsal (T14) confirmed exactly one `REATTEMPT_SCHEDULED` per shipment on the real sandbox.
 
 ## Phase 2 status by task
@@ -9,7 +9,7 @@
 | Task | Status | Evidence |
 |---|---|---|
 | T1 Rules: pincode, address, lexicons | Done | `app/rules/pincode.py` (the model's pincode placeholder → real digits; six digits or it is asked again; Devanagari, Tamil and full-width digits become ASCII; raw digits or unknown placeholders = invented; two pincodes = ambiguous) and `app/rules/address.py` (placeholder checks for line1 and landmark, landmark cue words trimmed, landmark and pincode moved out of line1, what is still missing). `tests/unit/test_pincode_rules.py` + `test_address_rules.py` (40): **all 55 gold addresses come out exactly as the gold** (line1, landmark, pincode), also when the model leaves the landmark and pincode inside line1; **all 11 `must_reject_pincode` values are rejected** and the customer's correction resolves to the gold pincode. Claims lexicon: "address updated", "link sent", "cancelled / returned / will be returned" in 4 languages, and "Shall I update / cancel / send" as a self-made confirmation (`test_claims_lexicon.py`, 31). Promise lexicon review: price cuts without the word "discount" ("reduce the price", "no extra charge", "price kam", "सस्ता", "சலுகை"); no hits on the 482 customer turns of the 283 samples that are not discount or refund demands |
-| T2 Templates | Not started | |
+| T2 Templates | Done | 17 new message types × 4 languages in `app/templates/messages.py`: openers for ADDRESS_ISSUE, COD_NOT_READY and CUSTOMER_REFUSED (the refused opener is the one neutral question: "do you still want it? if not, we'll return it"); read-backs `readback.address` / `.prepaid` / `.rto`; `booked_address`, `booked_prepaid` (with the TMS's payment link), `payment_link_holding` (link sent even if the re-attempt fails), `rto_confirmed`; `ask_pincode_again`, `pincode_not_serviceable`, `pincode_not_serviceable_desk`; `close_polite` (with `OPS_CONTACT`); `rephrase_address` / `_cod` / `_refused` for when the model loops. `format_address()` builds the address line per language ("near X" / "X ke paas" / "X के पास" / "X அருகில்"); called with placeholders it gives the model's copy without digits. `OPS_CONTACT` setting (default `support@dellivery.example`) added to `config.py`, both env templates and the laptop's `.env` / `.env.prod`; the server's `.env.prod` doesn't have it yet (the default applies). `tests/unit/test_templates.py`: 380 tests (every type in every language, same fields across languages, no promise words, written in its language, openers mention STOP, no hard-coded digits, every read-back asks yes/no, every reason in the data has an opener core can fill, link and contact always present). Not used by the engine yet (T7); Hindi and Tamil wording still needs a native speaker |
 | T3 Fake TMS (address, payment-mode, rto, pincodes) | Not started | |
 | T4 Queue: new writes, chains | Not started | |
 | T5 Pincode service + cache | Not started | `PINCODE_CACHE_TTL_S`: 3600 by default, **600 in `.env.prod`** (user, 24 Dec); add the line to the laptop's and the server's `.env.prod` when the setting exists |
@@ -23,6 +23,7 @@
 ## Phase 2 test results (actual)
 
 - 2026-12-24, after T1: `pytest` (from `backend/`, Postgres running): **548 passed**, 0 failed (461 from Phase 1 + 87 new). Same harmless Starlette warning.
+- 2026-12-24, after T2: `pytest`: **767 passed**, 0 failed (219 new template tests, most of them one per type × language).
 
 ## Phase 1 status by task
 
