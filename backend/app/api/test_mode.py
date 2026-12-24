@@ -13,9 +13,11 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
+from sqlalchemy import func, select
 
 from app.api.common import error, messages, services
 from app.clock import IST, FixedClock, to_ist
+from app.models import Conversation, Cost, Message
 from app.tms.fake import FakeTms
 from app.tms.ndrs import upsert_ndr
 
@@ -77,6 +79,28 @@ async def start(body: StartTest, request: Request) -> Any:
     reply = await svc.engine.start_conversation(ndr_pk, source="test", clock_override=now)
     svc.test_tms[reply.conversation_id] = fake
     return {"conversation_id": reply.conversation_id, "messages": messages(reply.messages), "awb": ndr["awb"]}
+
+
+@router.get("/conversations/{conversation_id}")
+async def summary(conversation_id: str, request: Request) -> Any:
+    """What the model test grades: the outcome, every message with its template id, and the cost.
+
+    Test conversations only (fake customers); this router is never mounted on EC2.
+    """
+    svc = services(request)
+    if conversation_id not in svc.test_tms:
+        return error(404, "unknown test conversation")
+    async with svc.sessionmaker() as s:
+        conv = await s.get(Conversation, conversation_id)
+        rows = (await s.scalars(select(Message).where(Message.conversation_id == conversation_id)
+                                .order_by(Message.id))).all()
+        turns, cost = (await s.execute(
+            select(func.count(Cost.id), func.coalesce(func.sum(Cost.amount_inr), 0))
+            .where(Cost.conversation_id == conversation_id, Cost.kind == "model"))).one()
+    return {"conversation_id": conversation_id, "state": conv.state, "outcome": conv.outcome,
+            "desk_reason": conv.desk_reason, "language": conv.language,
+            "model_turns": turns, "cost_inr": float(cost),
+            "messages": [{"direction": m.direction, "text": m.text, "template_id": m.template_id} for m in rows]}
 
 
 @router.get("/conversations/{conversation_id}/tms-calls")

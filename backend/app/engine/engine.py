@@ -4,7 +4,7 @@
       └─► Engine.handle_message(conversation_id, text)
             1. per-conversation lock: one turn at a time (single process, as agreed)
             2. load the conversation, its NDR and its messages (short transaction)
-            3. send-time opt-out check: a phone that opted out anywhere gets nothing more
+            3. send-time opt-out check: a phone that opted out on this TMS tenant gets nothing more
             4. ConversationCore.handle: STOP guard → mask → agent + tools → unmask
             5. act on the effect: STOP / opt_out → opt_outs row + P0 job │ desk → desk item │
                confirm → P1 write job (the queue owns keys, retries and verification)
@@ -144,10 +144,11 @@ def _desk_reason(view: JobView) -> str:
     return view.last_error or "write_failed"
 
 
-async def _opted_out(s: AsyncSession, phone: str | None) -> bool:
-    if not phone:
+async def _opted_out(s: AsyncSession, ndr: Ndr) -> bool:
+    """Has this NDR's phone opted out on this NDR's TMS tenant? (R5, per tenant: see `models.OptOut`)"""
+    if not ndr.phone:
         return False
-    return await s.get(OptOutRow, phone) is not None
+    return await s.get(OptOutRow, (ndr.tms_key_id, ndr.phone)) is not None
 
 
 @dataclass
@@ -196,8 +197,8 @@ class Engine:
             done = prior is not None and prior.status == "done"
             state, opener = self._core(clock).start(_view(ndr), booked=prior_slot if done else None,
                                                     writing=prior_slot if prior is not None and not done else None)
-            opted = await _opted_out(s, ndr.phone)
-            if opted:  # a phone that opted out is never messaged again, not even an opener (R5)
+            opted = await _opted_out(s, ndr)
+            if opted:  # a phone that opted out is never messaged again on this tenant, not even an opener (R5)
                 state.status, state.messages, opener = "opted_out", [], []
             cid = "c_" + uuid.uuid4().hex[:24]
             conv = Conversation(id=cid, ndr_pk=ndr.id, tms_key_id=ndr.tms_key_id, source=source, is_eval=is_eval,
@@ -373,7 +374,7 @@ class Engine:
             assert ndr is not None
             rows = list((await s.scalars(
                 select(MessageRow).where(MessageRow.conversation_id == cid).order_by(MessageRow.id))).all())
-            return _Loaded(conv, ndr, _load_state(conv, rows), await _opted_out(s, ndr.phone))
+            return _Loaded(conv, ndr, _load_state(conv, rows), await _opted_out(s, ndr))
 
     async def _enqueue(self, conv: Conversation, ndr: Ndr, out: TurnOutput) -> int | None:
         """The TMS write an effect needs. Returns the job id to wait for (confirmed writes only)."""
@@ -403,9 +404,9 @@ class Engine:
             def ev(type_: str, data: dict[str, Any], actor: str = "engine") -> None:
                 events.add(s, type_, actor=actor, at=now, ndr_pk=ndr.id, conversation_id=cid, data=data)
 
-            # Send-time opt-out check (CONV-09): nothing reaches a phone that opted out,
+            # Send-time opt-out check (CONV-09): nothing reaches a phone that opted out on this tenant,
             # except the confirmation of this very opt-out.
-            if not isinstance(effect, OptOut) and await _opted_out(s, ndr.phone):
+            if not isinstance(effect, OptOut) and await _opted_out(s, ndr):
                 blocked = [m for m in new if m.role == "bot"]
                 if blocked:
                     new = [m for m in new if m.role != "bot"]
@@ -416,8 +417,9 @@ class Engine:
 
             if (isinstance(effect, OptOut) or record_tms_opt_out) and ndr.phone:
                 source = f"conversation:{cid}" if isinstance(effect, OptOut) else "tms:opted_out"
-                await s.execute(pg_insert(OptOutRow).values(phone=ndr.phone, source=source, at=now)
-                                .on_conflict_do_nothing(index_elements=[OptOutRow.phone]))
+                await s.execute(pg_insert(OptOutRow).values(tms_key_id=ndr.tms_key_id, phone=ndr.phone,
+                                                            source=source, at=now)
+                                .on_conflict_do_nothing(index_elements=[OptOutRow.tms_key_id, OptOutRow.phone]))
             if isinstance(effect, OptOut):
                 ev("opted_out", {"by": "stop" if turn and turn.agent is None else "opt_out_tool"})
             elif isinstance(effect, Desk):

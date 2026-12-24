@@ -170,8 +170,14 @@ class Job(Base):
 
 
 class OptOut(Base):
+    """A phone that said STOP, within the TMS tenant (key) it was said on (R5).
+
+    Per tenant, not global: every NDR made with `POST /v1/sandbox/ndr` has the same phone, so a
+    global list let one judge's STOP silence another judge's tenant, and our tests silence theirs.
+    """
     __tablename__ = "opt_outs"
 
+    tms_key_id: Mapped[int] = mapped_column(ForeignKey("tms_keys.id"), primary_key=True)
     phone: Mapped[str] = mapped_column(String(20), primary_key=True)
     at: Mapped[datetime] = _now_col()
     source: Mapped[str] = mapped_column(String(40), nullable=False)

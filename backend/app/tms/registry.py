@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app import logs
 from app.models import TmsKey
 from app.tms.client import TmsClient
 
@@ -27,7 +28,7 @@ def fingerprint(secret: str) -> str:
 
 
 def masked(secret: str) -> str:
-    return secret[:8] + "…"
+    return logs.display(secret)
 
 
 class TmsRegistry:
@@ -50,11 +51,13 @@ class TmsRegistry:
         async with self._sm() as s:
             for key in (await s.scalars(select(TmsKey).where(TmsKey.kind != "fake"))).all():
                 self._secrets[key.id] = key.secret
+                logs.add_secret(key.secret)
                 self._transports.setdefault(key.id, self._transport)
 
     async def register(self, secret: str, kind: str, label: str | None = None,
                        transport: httpx.AsyncBaseTransport | None = None) -> int:
         """Store the key if it is new; return its id either way."""
+        logs.add_secret(secret)  # before anything else can log it
         fp = fingerprint(secret)
         async with self._sm() as s, s.begin():
             key_id = await s.scalar(

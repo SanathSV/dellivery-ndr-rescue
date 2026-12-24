@@ -75,3 +75,57 @@ def test_upgrade_creates_schema_and_downgrade_removes_it():
     assert asyncio.run(_tables(url)) <= {"alembic_version"}
 
     command.upgrade(cfg, "head")  # leave the test DB ready for other integration tests
+
+
+async def _seed_0003_opt_outs(url: str) -> tuple[int, int]:
+    """Two tenants share phone P2 (as sandbox-made NDRs do); P1 opted out in a known conversation,
+    P2 through a TMS 409 (no conversation), P3 has no NDR at all."""
+    engine = create_async_engine(url)
+    try:
+        async with engine.begin() as conn:
+            k1, k2 = [(await conn.execute(text(
+                "INSERT INTO tms_keys (kind, secret, fingerprint) VALUES ('fake', :s, :f) RETURNING id"),
+                {"s": s, "f": "fp-" + s})).scalar_one() for s in ("k-one", "k-two")]
+            ndr = text("INSERT INTO ndrs (tms_key_id, ndr_id, awb, reason_code, phone) "
+                       "VALUES (:k, :n, :n, 'CUSTOMER_NOT_REACHABLE', :p) RETURNING id")
+            n1 = (await conn.execute(ndr, {"k": k1, "n": "N1", "p": "P1"})).scalar_one()
+            await conn.execute(ndr, {"k": k2, "n": "N1", "p": "P1"})  # P1 on tenant 2 too, never opted out there
+            await conn.execute(ndr, {"k": k1, "n": "N2", "p": "P2"})
+            await conn.execute(ndr, {"k": k2, "n": "N2", "p": "P2"})
+            await conn.execute(text("INSERT INTO conversations (id, ndr_pk, tms_key_id, source, language, script) "
+                                    "VALUES ('c1', :n, :k, 'eval', 'en', 'latin')"), {"n": n1, "k": k1})
+            await conn.execute(text("INSERT INTO opt_outs (phone, source) VALUES "
+                                    "('P1', 'conversation:c1'), ('P2', 'tms:opted_out'), ('P3', 'tms:opted_out')"))
+            return k1, k2
+    finally:
+        await engine.dispose()
+
+
+async def _opt_out_rows(url: str, with_key: bool = True) -> list[tuple]:
+    engine = create_async_engine(url)
+    try:
+        async with engine.connect() as conn:
+            cols = "tms_key_id, phone, source" if with_key else "phone, source"
+            return [tuple(r) for r in await conn.execute(text(f"SELECT {cols} FROM opt_outs ORDER BY {cols}"))]
+    finally:
+        await engine.dispose()
+
+
+def test_0004_keeps_each_old_opt_out_on_the_tenant_it_was_said_on():
+    url = get_test_url()
+    asyncio.run(recreate_database(url))
+    cfg = alembic_config(url)
+    command.upgrade(cfg, "0003")
+    k1, k2 = asyncio.run(_seed_0003_opt_outs(url))
+
+    command.upgrade(cfg, "0004")
+    assert asyncio.run(_opt_out_rows(url)) == [
+        (k1, "P1", "conversation:c1"),  # where it was said, not on tenant 2
+        (k1, "P2", "tms:opted_out"),    # unknown conversation: every tenant with that phone stays blocked
+        (k2, "P2", "tms:opted_out"),
+    ]
+
+    command.downgrade(cfg, "0003")
+    assert asyncio.run(_opt_out_rows(url, with_key=False)) == [("P1", "conversation:c1"), ("P2", "tms:opted_out")]
+
+    command.upgrade(cfg, "head")  # leave the test DB ready for other integration tests

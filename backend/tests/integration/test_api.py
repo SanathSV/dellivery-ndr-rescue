@@ -177,6 +177,12 @@ def test_test_mode_pins_today_and_records_the_tms_calls(db_url):
         booked = c.post(f"/api/conversations/{cid}/messages", json={"text": "haan"}).json()
         assert "✔" in booked["messages"][0]["text"]
         calls = c.get(f"/api/test/conversations/{cid}/tms-calls").json()["calls"]
+        summary = c.get(f"/api/test/conversations/{cid}").json()
+        unknown = c.get("/api/test/conversations/c_nope")
+    assert unknown.status_code == 404
+    assert summary["state"] == "booked" and summary["model_turns"] == 2 and summary["cost_inr"] > 0
+    assert [(m["direction"], (m["template_id"] or "model").split(".")[0]) for m in summary["messages"]] == [
+        ("out", "opener"), ("in", "model"), ("out", "readback"), ("in", "model"), ("out", "booked")]
     assert [(x["method"], x["path"], x["status"]) for x in calls] == [
         ("POST", f"/v1/shipments/{awb}/reattempt", 200)]
     assert calls[0]["body"] == {"date": "2026-12-28", "slot": "morning"}

@@ -127,3 +127,19 @@ def test_a_different_landed_slot_is_a_date_move_only_when_the_tms_moved_it():
                                 moved_by_tms=moved)
         assert sent[0].template_id == template and state.status == status
         assert state.booked == Stage("reattempt", date(2026, 12, 25), "morning")
+
+
+async def test_a_reworded_opt_out_works_where_the_model_does_not_run():
+    """An address NDR (no model in Phase 1): 'stop bhejna band karo' must opt out, before or after the hand-off."""
+    from app.agent.tools import OptOut
+    for first in (None, "address galat hai"):
+        core, llm = core_with()
+        ndr = NdrView("NDR3", "ADDRESS_ISSUE", "Plum", "Face wash", 399, customer_name="Kavya Sharma")
+        state, _ = core.start(ndr)
+        if first:
+            await core.handle(ndr, state, first)
+            assert state.status == "desk"
+        out = await core.handle(ndr, state, "stop bhejna band karo")
+        assert state.status == "opted_out" and isinstance(out.effect, OptOut)
+        assert [m.template_id for m in out.sent] == ["optout_confirmed.hinglish"]
+        assert llm.requests == []

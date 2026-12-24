@@ -7,7 +7,7 @@ An AI agent that reads failed cash-on-delivery attempts (NDRs) from the Delliver
 - Roadmap: [`docs/PHASES.md`](docs/PHASES.md) · current plan: [`docs/plans/PHASE_01.md`](docs/plans/PHASE_01.md)
 - Status and handover: [`PROGRESS.md`](PROGRESS.md)
 
-> **Status:** Phase 1 in progress. Built and tested: database, slot rules, masking, STOP, language, templates, TMS client, fake TMS, the rate-limited TMS job queue, the Sarvam agent, the conversation engine (state in Postgres, confirmed bookings written through the queue) and the HTTP endpoints: eval hooks, internal turn endpoint, test mode. Next: log masking (T12), the model test over HTTP (T13), the judge rehearsal on the real sandbox (T14).
+> **Status:** Phase 1: every task done, waiting for sign-off. Built and tested: database, slot rules, masking, STOP, language, templates, TMS client, fake TMS, the rate-limited TMS job queue, the Sarvam agent, the conversation engine (state in Postgres, confirmed bookings written through the queue) and the HTTP endpoints: eval hooks, internal turn endpoint, test mode. Also done: log masking (T12), the model test over HTTP (T13: 142/142 with real Sarvam, ₹0.0018 per conversation) and the judge rehearsal on the real sandbox (T14: 8/8, one booking each). Deployed at https://40-192-20-69.sslip.io. Next: Phase 2, all five NDR reasons (see `GAME_PLAN.md`).
 
 ## Layout
 
@@ -78,6 +78,24 @@ Needs `SARVAM_API_KEY` in `.env`. The TMS write is simulated (always accepted). 
 .venv/Scripts/python scripts/agent_eval.py --extra --show            # our 20 harder cases, with transcripts
 ```
 
+## Model test and judge rehearsal
+
+Both talk to a running server over HTTP, the way graders do. From the repo root:
+
+```bash
+# Model test (EVAL-02): 112 samples, real Sarvam, a fake TMS per conversation.
+# Needs a LOCAL server with TEST_MODE_ENABLED=true (never on EC2).
+backend/.venv/Scripts/python eval/run_model_test.py --base-url http://127.0.0.1:8000            # scorecard + ₹
+backend/.venv/Scripts/python eval/run_model_test.py --extras --show                             # + redirect, abusive
+
+# Judge rehearsal (EVAL-04): new sandbox NDRs, our eval hooks, then the real shipment timeline.
+backend/.venv/Scripts/python eval/run_judge_rehearsal.py --base-url http://127.0.0.1:8000      # 2 reasons x 4 languages
+backend/.venv/Scripts/python eval/run_judge_rehearsal.py --base-url https://40-192-20-69.sslip.io
+backend/.venv/Scripts/python eval/run_judge_rehearsal.py --one --language hinglish             # 1 NDR to drive by hand
+```
+
+The rehearsal creates a new sandbox tenant each run (so the dev tenant is never written to) and only uses samples whose day is bookable at the moment you run it.
+
 Run one Sarvam script at a time: they share the account's 60 requests/min.
 
 ## HTTP endpoints
@@ -92,6 +110,7 @@ Start the server (above). Responses are `{"conversation_id", "messages": [{"text
 | `POST /api/conversations/{id}/messages` | always | `{"text"}`, for internal and test-mode conversations |
 | `POST /api/test/conversations` | `TEST_MODE_ENABLED=true` (else 404; never on EC2) | `{"case": {"reason_code", "language", "city", "brand", "today"}}`: a conversation on its own in-memory fake TMS, "today" pinned (default Tue 22 Dec 2026 10:00 IST) |
 | `GET /api/test/conversations/{id}/tms-calls` | same | the TMS calls the bot made in that conversation |
+| `GET /api/test/conversations/{id}` | same | state, outcome, desk reason, language, model turns, ₹ cost, and the messages with their template ids |
 
 To try the whole loop by hand, see [Testing with Postman](#testing-with-postman).
 
@@ -163,7 +182,7 @@ pm.collectionVariables.set("cid", pm.response.json().conversation_id);
 
 - A turn can take a few seconds (model + TMS). If the TMS write takes longer than 60 s, you get the holding message ("Confirming with the courier…") and the result is recorded later.
 - The sandbox allows 30 requests/min per key. The bot keeps itself to 26, so a burst of Postman calls on the same key can make it wait.
-- Phone numbers on sandbox NDRs repeat. After a `STOP`, a new NDR with the same phone gets no messages at all; that is the opt-out rule working, not a bug.
+- **Every NDR made with `POST /v1/sandbox/ndr` has the same phone number.** A `STOP` blocks that phone on the TMS key it was said on, so after one `STOP`, every later sandbox NDR **on the same key** gets no messages at all. That is the opt-out rule working, not a bug. Other keys (another judge, a fresh tenant) are not affected.
 
 ## Environment variables
 

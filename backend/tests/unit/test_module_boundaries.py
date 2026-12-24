@@ -21,9 +21,10 @@ ALLOWED: dict[str, set[str]] = {
     "app.tms": set(),  # package marker only
     "app.tms.client": set(),  # HTTP + outcome mapping only
     "app.limiter": set(),
+    "app.logs": {"app.rules"},  # log masking reuses the masker's phone pattern
     "app.tms.fake": {"app.clock"},
     "app.tms.queue": {"app.clock", "app.models", "app.tms.client", "app.limiter"},
-    "app.tms.registry": {"app.models", "app.tms.client"},
+    "app.tms.registry": {"app.logs", "app.models", "app.tms.client"},
     "app.tms.ndrs": {"app.models"},
     # agent: talks to Sarvam only. No TMS, no database (tools return effects instead).
     "app.agent": set(),
@@ -46,8 +47,8 @@ ALLOWED: dict[str, set[str]] = {
                        "app.tms.registry"},
     "app.api.eval": {"app.api.common", "app.tms.registry"},
     "app.api.conversations": {"app.api.common"},
-    "app.api.test_mode": {"app.api.common", "app.clock", "app.tms.fake", "app.tms.ndrs"},
-    "app.main": {"app.agent.factory", "app.agent.harness", "app.api", "app.clock", "app.config", "app.db",
+    "app.api.test_mode": {"app.api.common", "app.clock", "app.models", "app.tms.fake", "app.tms.ndrs"},
+    "app.main": {"app.agent.factory", "app.agent.harness", "app.api", "app.clock", "app.config", "app.db", "app.logs",
                  "app.engine.engine", "app.tms.queue", "app.tms.registry"},
 }
 

@@ -22,6 +22,7 @@ from app.rules import dates as rules_dates
 
 # A phone number: optional country/trunk prefix, then 10 digits, optionally split 5+5.
 _PHONE = r"(?:\+91[\s-]?|91[\s-]?|0)?\d{5}[\s-]?\d{5}"
+PHONE_PATTERN = _PHONE  # also used by the log masker (app/logs.py)
 # Existing placeholders are matched first and left alone, so mask() is idempotent.
 _SCAN = re.compile(rf"(?P<ph>\[(?:PHONE|PIN|N|DATE)\d+\])|(?<!\d)(?P<phone>{_PHONE})(?!\d)|(?P<digits>\d+)")
 PLACEHOLDER = re.compile(r"\[(PHONE|PIN|N|DATE)(\d+)\]")

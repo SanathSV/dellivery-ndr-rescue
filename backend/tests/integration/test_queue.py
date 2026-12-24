@@ -3,6 +3,7 @@
 Timings are scaled down (backoff in milliseconds); the rules are the real ones.
 """
 
+import asyncio
 from dataclasses import dataclass
 
 import pytest
@@ -299,3 +300,19 @@ async def test_wait_for_times_out_with_the_current_state(paused_ctx):
     job_id = await paused_ctx.write(1)  # worker not started
     job = await paused_ctx.queue.wait_for(job_id, 0.1)
     assert job.status == "queued"
+
+
+async def test_an_idle_worker_stops_and_the_next_job_starts_a_new_one(ctx):
+    """One worker per key, polling the database every second, slowed every request once test mode had
+    made hundreds of keys. Now a worker with nothing queued stops; the next enqueue starts it again."""
+    first = await ctx.write(1)
+    assert (await ctx.queue.wait_for(first, WAIT)).status == "done"
+    for _ in range(100):
+        if ctx.key_id not in ctx.queue._workers:
+            break
+        await asyncio.sleep(0.02)
+    assert ctx.key_id not in ctx.queue._workers, "the idle worker should have stopped"
+
+    second = await ctx.write(2)
+    assert (await ctx.queue.wait_for(second, WAIT)).status == "done"
+    assert ctx.fake.bookings("DLVQ000001") == 1 and ctx.fake.bookings("DLVQ000002") == 1

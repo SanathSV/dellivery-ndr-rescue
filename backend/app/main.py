@@ -14,6 +14,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
+from app import logs
 from app.agent.factory import make_agent, make_sarvam
 from app.agent.harness import Agent
 from app.api import conversations, eval as eval_api, test_mode
@@ -32,6 +33,10 @@ def create_app(settings: Settings | None = None, *, agent: Agent | None = None,
                tms_transport: httpx.AsyncBaseTransport | None = None, clock: Clock | None = None) -> FastAPI:
     """`agent`, `tms_transport` and `clock` are for tests (a scripted model, a fake TMS, a pinned time)."""
     settings = settings or get_settings()
+    logs.configure(settings.log_level)
+    for secret in (settings.sarvam_api_key, settings.tms_api_key):
+        if secret is not None:
+            logs.add_secret(secret.get_secret_value())
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

@@ -26,6 +26,7 @@ from app.clock import Clock
 from app.rules import language as rules_language
 from app.rules import slots as rules_slots
 from app.rules.masking import mask, redact_known, unmask
+from app.rules.optout import looks_like_opt_out
 from app.rules.slots import SlotConfig
 from app.rules.stop import is_stop
 from app.templates.messages import format_amount, format_day, format_slot, render
@@ -125,7 +126,12 @@ class ConversationCore:
         if state.status == "opted_out":
             return TurnOutput([])  # never message an opted-out customer again (R5)
 
-        if is_stop(text):  # in code, before anything else (CONV-09)
+        # In code, before anything else (CONV-09). Where the model doesn't run (a hand-off is pending or
+        # the desk has it), a reworded "stop messaging me" counts too: nobody else would act on it.
+        reworded = not is_stop(text) and state.status in ("handoff_pending", "desk") and looks_like_opt_out(text)
+        if is_stop(text) or reworded:
+            if reworded:
+                state.language = rules_language.mirror(state.language, text)  # answer in their words' language
             state.status, state.staged = "opted_out", None
             r = render("optout_confirmed", state.language)
             return TurnOutput([self._bot(state, ndr, r.text, r.template_id)], OptOut())

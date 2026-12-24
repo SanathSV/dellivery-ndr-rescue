@@ -44,7 +44,7 @@ We are building an **AI agent** that:
 | R2 | **TMS limits:** 30 requests/min per key covers reads, writes and retries. We target ~26/min per key. 5xx errors and timeouts are retried; a 422 is never retried. |
 | R3 | **PII:** phone numbers, names and stored addresses are never sent to the LLM. Numbers in customer text are masked before the LLM sees them. Logs are masked. |
 | R4 | **No promises:** no refunds, discounts, cashback or free delivery, ever. |
-| R5 | **STOP:** the opt-out is written to the TMS, one confirmation is sent, and the customer (phone) is never messaged again. |
+| R5 | **STOP:** the opt-out is written to the TMS, one confirmation is sent, and the customer (phone) is never messaged again **on that TMS tenant** (each TMS key is its own client system; decided 24 Dec, because every NDR made with `POST /v1/sandbox/ndr` has the same phone). |
 | R6 | **Re-attempt dates:** from today to today+3 calendar days (IST). No Sundays. Slots are morning, afternoon or evening. A slot must start at least 2 h from now. |
 | R7 | **Never write anything the customer did not confirm.** Read the change back and wait for a yes. A date the TMS rejects is moved to the next working day and the customer is told. |
 | R8 | **Quiet hours** (21:00–08:00 IST) apply to proactive messages only: openers, reminders and calls. Replies to a customer who wrote in, and every eval conversation, go out at any hour. |
@@ -492,7 +492,7 @@ It can use multiple tenant keys in parallel.
 | `conversations` | id, ndr_id, tms_key_id, source, is_eval, language, script, state, staged_action, booking, handled_by (bot \| agent), claimed_by, silence_deadline, silence_stage, reminders_sent, mask_map (encrypted), outcome, desk_reason, opener_sent_at, resolved_at |
 | `messages` | id, conversation_id, direction, sender (customer \| bot \| agent), text, template_id, created_at |
 | `jobs` | id, tms_key_id, kind (write \| pincode \| verify \| poll), action, ndr_id, conversation_id, payload, idempotency_key, priority, due_at, attempts, status (queued \| sending \| done \| failed \| cancelled), depends_on, last_error, result |
-| `opt_outs` | phone PK, at, source |
+| `opt_outs` | (tms_key_id, phone) PK, at, source (migration 0004) |
 | `pincode_cache` | pincode PK, valid, serviceable, checked_at |
 | `events` | id, at, ndr_id, conversation_id, actor, type, data |
 | `costs` | id, conversation_id, kind (model \| channel \| voice), tokens_in, tokens_out, amount_inr, at |

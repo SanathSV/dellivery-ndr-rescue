@@ -301,6 +301,15 @@ class JobQueue:
                 if job is None:
                     wake.clear()
                     delay = await self._idle_delay(k)
+                    if delay is None and self._autostart and not wake.is_set():
+                        # Nothing queued for this key: stop instead of polling. The next enqueue starts a
+                        # new worker (_kick). No await between this check and the return, so no job can
+                        # slip in unseen. (Idle workers polling every second, one per key, slowed every
+                        # request once test mode had made a few hundred keys.)
+                        if self._workers.get(k) is asyncio.current_task():
+                            del self._workers[k]
+                        return
+                    delay = delay if delay is not None else self.config.idle_poll_s
                     try:
                         await asyncio.wait_for(wake.wait(), delay)
                     except TimeoutError:
@@ -349,11 +358,15 @@ class JobQueue:
                                "idempotency_key": job.idempotency_key}))
             return JobView.of(job)
 
-    async def _idle_delay(self, k: int) -> float:
+    async def _idle_delay(self, k: int) -> float | None:
+        """Seconds until this key's next job is due (at most idle_poll_s); None when nothing is queued.
+
+        A job waiting on another (`depends_on`) counts as queued, so the worker stays for it."""
         async with self._sm() as s:
             next_due = await s.scalar(select(func.min(Job.due_at)).where(*self._pickable(k)))
-        if next_due is None:
-            return self.config.idle_poll_s
+            if next_due is None:
+                waiting = await s.scalar(select(func.count(Job.id)).where(Job.tms_key_id == k, Job.status == "queued"))
+                return self.config.idle_poll_s if waiting else None
         seconds = (next_due - self._clock.now()).total_seconds()
         return min(max(seconds, 0.005), self.config.idle_poll_s)
 

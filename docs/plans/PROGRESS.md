@@ -6,7 +6,7 @@
 
 
 12/23/2026
-- Done
+- Done : moved the working verticle of CHANGE of dates on to CLOUD !
 - Next
 - Blocked on :"If a customer changes their mind after we've booked, can we rebook once? Does a second booking replace the first on the run, and what time is the run locked?"
         - If he says it replaces and the lock is 6 am, the rule becomes: the bot may rebook once, before 6 am on the booked day. Otherwise it goes to the desk.

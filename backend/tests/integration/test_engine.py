@@ -117,7 +117,7 @@ async def make(sessionmaker):
 
     async def _make(autostart: bool = True, config: EngineConfig | None = None, llm: FakeLlm | None = None) -> World:
         clock = FixedClock(NOW)
-        fake = FakeTms(clock=clock)
+        fake = FakeTms(clock=clock, api_key=f"fake-tms-key-{len(worlds)}")  # each world is its own tenant
         for n in NDRS.values():
             fake.add_ndr(n)
         key_id = await add_tms_key(sessionmaker, fake.api_key)
@@ -202,6 +202,26 @@ async def test_stop_mid_flow_drops_the_staged_slot_and_nothing_follows(make):
     cid2, opener2 = await w.start(6)
     assert opener2 == [] and (await w.conv(cid2)).state == "opted_out"
     assert await w.say(cid2, "hi") == []
+
+
+async def test_a_stop_on_one_tms_tenant_does_not_silence_another(make):
+    """Every NDR made with POST /v1/sandbox/ndr has the same phone. A STOP blocks that phone on the
+    tenant (TMS key) it was said on, every shipment there, but never on another judge's tenant."""
+    a, b = await make(), await make()
+    cid, _ = await a.start(1)
+    assert len(await a.say(cid, "STOP")) == 1
+    await a.finish_jobs()
+    assert [(r.tms_key_id, r.phone) for r in await a.rows(OptOut)] == [(a.key_id, PHONE)]
+
+    same_tenant, opener = await a.start(6)  # same phone, same tenant: nothing at all
+    assert opener == [] and (await a.conv(same_tenant)).state == "opted_out"
+    assert await a.say(same_tenant, "hi") == []
+
+    other_tenant, opener = await b.start(1)  # same phone, another tenant: a normal conversation
+    assert len(opener) == 1 and (await b.conv(other_tenant)).state == "active"
+    b.llm.add(STAGE_THU_MORNING)
+    assert len(await b.say(other_tenant, "day after tomorrow morning")) == 1
+    assert (await b.conv(other_tenant)).state == "awaiting_confirm"
 
 
 async def test_stop_while_the_confirmed_write_is_in_flight(make):
