@@ -11,17 +11,22 @@ and events. The dev chat and the agent eval use the core directly, with a
 simulated write, so the same logic is exercised everywhere.
 
 PII: the customer's name is only used to fill the opener. The model gets
-`safe_text` copies: customer text masked, bot text with the name replaced by [NAME].
+`safe_text` copies: customer text masked, bot text with the name replaced by [NAME], and
+messages that repeat the customer's address or pincode with their placeholders instead.
+
+Phase 2: every NDR reason has a playbook (`bot_reasons`, all five by default; a reason left
+out gets the polite hand-off). A confirmed address or prepaid switch is written before the
+re-attempt (the engine chains the jobs, TMS-09); a confirmed return is one write.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 
 from app.agent.harness import Agent, HistoryItem, TurnInput, TurnResult
 from app.agent.prompt import Facts
-from app.agent.tools import Confirm, Desk, Effect, OptOut, Stage
+from app.agent.tools import AskAgain, Confirm, Desk, Effect, OptOut, PincodeLookup, Stage
 from app.clock import Clock
 from app.rules import language as rules_language
 from app.rules import slots as rules_slots
@@ -29,9 +34,11 @@ from app.rules.masking import mask, redact_known, unmask
 from app.rules.optout import looks_like_opt_out
 from app.rules.slots import SlotConfig
 from app.rules.stop import is_stop
-from app.templates.messages import format_amount, format_day, format_slot, render
+from app.templates.messages import format_address, format_amount, format_day, format_slot, render
 
 PHASE_1_REASONS = ("CUSTOMER_NOT_REACHABLE", "FUTURE_DELIVERY_REQUESTED")
+ALL_REASONS = PHASE_1_REASONS + ("ADDRESS_ISSUE", "COD_NOT_READY", "CUSTOMER_REFUSED")
+FINAL = ("booked", "returned")  # a written outcome: no further bot writes (TMS-10)
 
 
 @dataclass(frozen=True)
@@ -61,7 +68,7 @@ class Message:
 @dataclass
 class ConvState:
     language: str
-    # active | confirming (write in flight) | booked | opted_out | desk | handoff_pending
+    # active | confirming (write in flight) | booked | returned | opted_out | desk | handoff_pending
     status: str = "active"
     staged: Stage | None = None
     pending_write: Stage | None = None
@@ -83,25 +90,32 @@ class TurnOutput:
 
 class ConversationCore:
     def __init__(self, agent: Agent, clock: Clock, slot_cfg: SlotConfig = rules_slots.DEFAULT,
-                 hindi_opener_script: str = "roman"):
+                 hindi_opener_script: str = "roman", bot_reasons: tuple[str, ...] = ALL_REASONS,
+                 ops_contact: str = "support@dellivery.example"):
         self.agent = agent
         self.clock = clock
         self.slot_cfg = slot_cfg
         self.hindi_opener_script = hindi_opener_script
+        self.bot_reasons = tuple(bot_reasons)
+        self.ops_contact = ops_contact
 
     # --- start ------------------------------------------------------------------------
 
     def start(self, ndr: NdrView, booked: Stage | None = None,
               writing: Stage | None = None) -> tuple[ConvState, list[Message]]:
-        """`booked` / `writing`: the shipment already has a re-attempt from an earlier conversation,
-        done or still being written. The customer is told that instead of being asked for a day
-        (TMS-10: one booking per shipment; a change goes to the desk)."""
+        """`booked` / `writing`: the shipment already has a re-attempt or a return from an earlier
+        conversation, done or still being written. The customer is told that instead of being
+        asked again (TMS-10: one outcome per shipment; a change goes to the desk)."""
         lang, _ = rules_language.initial_language(ndr.preferred_language, ndr.city, self.hindi_opener_script)
         state = ConvState(language=lang)
-        if ndr.reason_code not in PHASE_1_REASONS:
-            # Phase 1: other reasons get a polite hand-off on the customer's first message.
-            state.status, state.desk_reason = "handoff_pending", "reason_not_in_phase_1"
+        if ndr.reason_code not in self.bot_reasons:
+            # A reason switched off (BOT_REASONS) or unknown: a polite hand-off on the first message.
+            state.status, state.desk_reason = "handoff_pending", "reason_not_enabled"
             return state, []
+        if booked is not None and booked.action == "rto":
+            state.status, state.booked = "returned", booked
+            r = render("rto_confirmed", lang, brand=ndr.brand)
+            return state, [self._bot(state, ndr, r.text, r.template_id)]
         if booked is not None:
             state.status, state.booked = "booked", booked
             r = render("already_booked", lang,
@@ -118,7 +132,10 @@ class ConversationCore:
 
     # --- one customer message ------------------------------------------------------------------
 
-    async def handle(self, ndr: NdrView, state: ConvState, text: str) -> TurnOutput:
+    async def handle(self, ndr: NdrView, state: ConvState, text: str,
+                     pincode_lookup: PincodeLookup | None = None) -> TurnOutput:
+        """`pincode_lookup`: the TMS pincode check for this conversation's tenant (engine); None in
+        the dev chat and the agent eval, where an address is read back unchecked."""
         masked, state.mask_map = mask(text, state.mask_map, today=rules_slots.today(self.clock.now()))
         safe = redact_known(masked, {"[NAME]": ndr.customer_name})
         state.messages.append(Message("customer", text, safe))
@@ -146,13 +163,16 @@ class ConversationCore:
             return TurnOutput([])  # the desk replies, or the write result will
 
         inp = TurnInput(ndr.facts(), self.clock.now(), state.language, state.history()[:-1], safe,
-                        state.mask_map, state.staged, self.slot_cfg)
+                        state.mask_map, state.staged, self.slot_cfg, city=ndr.city,
+                        pincode_lookup=pincode_lookup, ops_contact=self.ops_contact)
         result = await self.agent.run_turn(inp)
         effect = result.effect
-        if state.status == "booked" and isinstance(effect, Stage):
+        if state.status in FINAL and isinstance(effect, Stage):
             return self._after_booking(ndr, state, effect, result)
         if isinstance(effect, Stage):
             state.staged = effect
+        elif isinstance(effect, AskAgain):
+            state.staged = None  # the earlier read-back no longer stands; nothing waits for a yes
         elif isinstance(effect, Confirm):
             state.status, state.pending_write, state.staged = "confirming", effect.staged, None
         elif isinstance(effect, OptOut):
@@ -162,16 +182,19 @@ class ConversationCore:
 
         sent = []
         if result.reply is not None:
-            real = result.reply.text if result.reply.template_id else unmask(result.reply.text, state.mask_map)
-            sent.append(self._bot(state, ndr, real, result.reply.template_id, safe_text=result.reply.text))
+            r = result.reply
+            real = r.text if r.template_id else unmask(r.text, state.mask_map)
+            sent.append(self._bot(state, ndr, real, r.template_id,
+                                  safe_text=r.safe_text if r.safe_text is not None else r.text))
         return TurnOutput(sent, effect, result)
 
     # --- after the TMS answered a confirmed write ----------------------------------------------
 
     def after_write(self, ndr: NdrView, state: ConvState, ok: bool, landed: Stage | None = None,
                     desk_reason: str = "write_failed", holding_sent: bool = False,
-                    moved_by_tms: bool = False) -> list[Message]:
-        """`landed` is the slot the TMS actually booked.
+                    moved_by_tms: bool = False, payment_link: str | None = None,
+                    pincode_refused: bool = False, link_only: bool = False) -> list[Message]:
+        """`landed` is the slot the TMS actually booked (the re-attempt at the end of the chain).
 
         It differs from the slot this conversation asked for in two cases:
         - `moved_by_tms`: the TMS refused the date (BAD_DATE) and we booked the next working
@@ -180,33 +203,87 @@ class ConversationCore:
           idempotency key, so the TMS kept the first booking): a change after a write goes
           to the desk (TMS-10). Never claim the courier moved the date (bug found 23 Dec).
 
+        Chains (TMS-09): `pincode_refused`: the address write got NOT_SERVICEABLE / BAD_PINCODE,
+        so the re-attempt never ran. `link_only`: the switch to prepaid landed (with
+        `payment_link`) but the re-attempt did not: the customer still gets the link.
+
         `holding_sent`: the customer already got the holding message (the turn timed out
-        while the write was in flight), so a failure adds a desk item but no second message.
+        while the write was in flight), so a failure adds a desk item but no second message,
+        except a payment link, which always reaches the customer.
         """
         wanted, state.pending_write = state.pending_write, None
+        lang = state.language
         if state.status == "opted_out":
             if ok:
-                state.booked = landed or wanted  # recorded for the desk; no message after STOP (CONV-09)
+                state.booked = self._landed(wanted, landed)  # recorded for the desk; no message after STOP
             return []
-        if not ok or (landed or wanted) is None:
+        wanted = wanted or landed
+        if wanted is not None and wanted.action == "prepaid" and link_only and payment_link:
+            state.status, state.desk_reason = "desk", desk_reason
+            r = render("payment_link_holding", lang, amount=format_amount(ndr.amount), payment_link=payment_link)
+            return [self._bot(state, ndr, r.text, r.template_id,
+                              safe_text=r.text.replace(payment_link, "[PAYMENT_LINK]"))]
+        if not ok or wanted is None or (wanted.action != "rto" and (landed or wanted).date is None):
+            if pincode_refused and wanted is not None and wanted.address is not None:
+                state.status = "desk"
+                state.desk_reason = desk_reason if desk_reason in ("not_serviceable", "bad_pincode") \
+                    else "not_serviceable"
+                if holding_sent:
+                    return []
+                a = wanted.address
+                r = render("pincode_not_serviceable_desk", lang, pincode=a.pincode)
+                safe = render("pincode_not_serviceable_desk", lang, pincode=a.pincode_safe).text
+                return [self._bot(state, ndr, r.text, r.template_id, safe_text=safe)]
             state.status, state.desk_reason = "desk", desk_reason
             if holding_sent:
                 return []
-            r = render("holding", state.language)
+            r = render("holding", lang)
             return [self._bot(state, ndr, r.text, r.template_id)]
-        slot = landed or wanted
-        differs = landed is not None and wanted is not None and landed != wanted
+        if wanted.action == "rto":
+            state.status, state.booked = "returned", wanted
+            r = render("rto_confirmed", lang, brand=ndr.brand)
+            return [self._bot(state, ndr, r.text, r.template_id)]
+        booked = self._landed(wanted, landed)
+        differs = landed is not None and (landed.date, landed.slot) != (wanted.date, wanted.slot)
         if differs and not moved_by_tms:
-            state.status, state.booked, state.desk_reason = "desk", landed, "change_after_write"
-            r = render("desk_handoff", state.language)
+            state.status, state.booked, state.desk_reason = "desk", booked, "change_after_write"
+            r = render("desk_handoff", lang)
             return [self._bot(state, ndr, r.text, r.template_id)]
-        state.status, state.booked = "booked", slot
+        if wanted.action == "prepaid" and not payment_link:
+            # Booked, but we have no link to send (never invent one): the desk sends it.
+            state.status, state.booked, state.desk_reason = "desk", booked, "payment_link_missing"
+            r = render("holding", lang)
+            return [] if holding_sent else [self._bot(state, ndr, r.text, r.template_id)]
+        state.status, state.booked = "booked", booked
+        slot_text = format_slot(booked.date, booked.slot, lang, self.slot_cfg.hours)
+        amount = format_amount(ndr.amount)
+        if wanted.action == "address" and wanted.address is not None:
+            a = wanted.address
+            r = render("booked_address", lang, slot_text=slot_text, amount=amount,
+                       address_text=format_address(a.line1, a.landmark, a.city, a.pincode, lang))
+            safe = render("booked_address", lang, slot_text=slot_text, amount=amount,
+                          address_text=format_address(a.line1_safe, a.landmark_safe, "[CITY]" if a.city else None,
+                                                      a.pincode_safe, lang)).text
+            return [self._bot(state, ndr, r.text, r.template_id, safe_text=safe)]
+        if wanted.action == "prepaid":
+            r = render("booked_prepaid", lang, slot_text=slot_text, amount=amount, payment_link=payment_link)
+            return [self._bot(state, ndr, r.text, r.template_id,
+                              safe_text=r.text.replace(payment_link or "", "[PAYMENT_LINK]"))]
         kind = "date_moved" if differs else "booked"
-        values = {"slot_text": format_slot(slot.date, slot.slot, state.language, self.slot_cfg.hours)}
+        values = {"slot_text": slot_text}
         if kind == "booked":
-            values["amount"] = format_amount(ndr.amount)
-        r = render(kind, state.language, **values)
+            values["amount"] = amount
+        r = render(kind, lang, **values)
         return [self._bot(state, ndr, r.text, r.template_id)]
+
+    @staticmethod
+    def _landed(wanted: Stage | None, landed: Stage | None) -> Stage | None:
+        """What was written: the wanted change, at the slot the TMS actually booked."""
+        if wanted is None:
+            return landed
+        if landed is None or wanted.action == "rto":
+            return wanted
+        return replace(wanted, date=landed.date, slot=landed.slot)
 
     def holding(self, ndr: NdrView, state: ConvState) -> list[Message]:
         """The write is still in flight when the turn runs out of time (CH-03)."""
@@ -216,9 +293,17 @@ class ConversationCore:
         return [self._bot(state, ndr, r.text, r.template_id)]
 
     def _after_booking(self, ndr: NdrView, state: ConvState, stage: Stage, result: TurnResult) -> TurnOutput:
-        """TMS-10 final-outcome guard: a booked conversation accepts no further bot writes."""
+        """TMS-10 final-outcome guard: a booked or returned conversation accepts no further bot writes.
+
+        Asking for what was already written again is answered from the record; anything else
+        (another day, a new address, a return after a booking) goes to the desk."""
         booked = state.booked
-        if booked is not None and (stage.date, stage.slot) == (booked.date, booked.slot):
+        if state.status == "returned" and stage.action == "rto":
+            r = render("rto_confirmed", state.language, brand=ndr.brand)
+            return TurnOutput([self._bot(state, ndr, r.text, r.template_id)], None, result)
+        same = booked is not None and booked.action != "rto" and (
+            stage == booked or (stage.action == "reattempt" and (stage.date, stage.slot) == (booked.date, booked.slot)))
+        if same:
             r = render("already_booked", state.language,
                        slot_text=format_slot(booked.date, booked.slot, state.language, self.slot_cfg.hours))
             return TurnOutput([self._bot(state, ndr, r.text, r.template_id)], None, result)

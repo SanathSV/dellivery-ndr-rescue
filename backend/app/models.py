@@ -98,7 +98,7 @@ class Conversation(Base):
     is_eval: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     language: Mapped[str] = mapped_column(String(10), nullable=False)  # en | hi | hinglish | ta
     script: Mapped[str] = mapped_column(String(12), nullable=False)  # latin | devanagari | tamil
-    # active -> awaiting_confirm -> writing -> booked | opted_out | desk | closed
+    # active -> awaiting_confirm -> writing -> booked | returned | opted_out | desk | closed
     state: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'active'"))
     staged_action: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     booking: Mapped[dict[str, Any] | None] = mapped_column(JSONB)

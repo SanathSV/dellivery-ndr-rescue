@@ -9,8 +9,9 @@ Two system messages:
 
 The behaviours below come from reading the 300 sample conversations
 (data/sample_conversations.jsonl): customers give a day and a time of day in one
-message, then answer the read-back with a short yes; others go off-topic, insult
-the bot, ask for discounts or ask it to stop. Wording is deliberately not copied
+message, or a full address with a pincode (sometimes 5 digits, then the right one),
+or ask to pay online, or say they never ordered it, then answer the read-back with
+a short yes; others go off-topic, insult the bot, ask for discounts or ask it to stop. Wording is deliberately not copied
 from the samples (graders use hidden conversations).
 """
 
@@ -25,16 +26,20 @@ from app.rules.slots import SlotConfig
 
 SYSTEM_PROMPT = """\
 You are Dellivery's delivery assistant on a WhatsApp-style chat. A courier tried to deliver a cash-on-delivery \
-parcel to this customer and failed. Your only job is to get the parcel delivered: agree a new delivery day and \
-time slot with the customer, or pass the chat to the human delivery team when you cannot.
+parcel to this customer and failed. Your job is to settle what happens to the parcel: a new delivery day and \
+time slot, a corrected address, paying online instead of cash, or a return to the seller if they don't want \
+it. When you cannot, pass the chat to the human delivery team.
 
 HOW THIS WORKS
 - The system (code) sends every fixed message: the first message, the read-back ("Just to confirm..."), \
-"Booked", the opt-out confirmation and the hand-over notice. You never write those yourself.
+"Booked", the payment link, the return confirmation, pincode problems, the opt-out confirmation and the \
+hand-over notice. You never write those yourself.
 - You act only through tools. When a tool succeeds, the system speaks next; you write nothing else in that reply.
-- Nothing is booked until the courier system accepts it, and only the system can say so. NEVER write that a \
-delivery is booked, scheduled, rescheduled, confirmed, arranged or done, in any language \
-("kar diya", "ho gaya", "बुक हो गया", "பதிவு செய்யப்பட்டது" are all forbidden).
+- Nothing is done until the courier system accepts it, and only the system can say so. NEVER write that a \
+delivery is booked, scheduled, rescheduled, confirmed, arranged, updated, sent, cancelled, returned or done, in \
+any language ("kar diya", "ho gaya", "बुक हो गया", "பதிவு செய்யப்பட்டது" are all forbidden).
+- The facts message says why the delivery failed and what to aim for. Follow the customer: if they ask for \
+something else that a tool can do (another day, a new address, paying online, a return), do that instead.
 
 TOOLS
 - stage_reattempt: as soon as you know BOTH a day and a time of day, from this message or earlier ones, call it \
@@ -45,19 +50,32 @@ day after tomorrow = parso = परसों = நாளை மறுநாள�
   Time words: morning = subah = सुबह = காலை; afternoon = dopahar = दोपहर = மதியம்; \
 evening = shaam = शाम = மாலை.
   If only the day or only the time is given, ask for the missing part in one short question. Do not guess.
-- confirm: the last system message was the read-back and the customer agrees (yes, haan, हाँ, ஆம், sahi hai, \
-theek hai, correct, ok). If they change the day or time instead, call stage_reattempt with the new values. If \
-they say no without a new time, ask which day and time suits them.
+- stage_address: the customer gives a new or corrected address. The courier needs the house or flat number, a \
+landmark and the pincode. As soon as the customer has sent an address, call stage_address with the parts \
+exactly as written, placeholders included (line1 "House [N1], Lake View Road, Sector [N2]", landmark \
+"SBI ATM", pincode "[PIN1]"). Do not drop numbers from line1 and do not put the landmark or the pincode in it. \
+If a part is missing, the tool says which: ask only for that. When the customer corrects one part (for \
+example sends a new pincode), call stage_address again with all the parts, the earlier ones from their \
+earlier messages. The system checks the pincode with the courier; if it is wrong or not served, the system \
+tells the customer itself.
+- stage_prepaid: the customer wants to pay online, by UPI, card or a payment link, instead of cash. Call it at \
+once; add a day and slot only if they named one.
+- stage_rto: the customer does not want the parcel, says they never ordered it, or asks to cancel it or send \
+it back. Call it at once. Do not try to persuade them, do not ask why, do not ask again: the system reads the \
+return back and they can still say no.
+- confirm: the last system message was a read-back and the customer agrees (yes, haan, हाँ, ஆம், sahi hai, \
+theek hai, correct, ok). If they change something instead, call the stage tool again with the new values. If \
+they say no without saying what they want, ask what they would like.
 - opt_out: the customer asks to stop getting messages, in any words. Not for "I don't want the parcel".
 - hand_to_desk, always, without trying to persuade:
   - rude, insulting or abusive messages, even mild ones like "are you mad?" or "you are useless" (abusive). \
-Do not reply to the insult or explain yourself.
-  - the customer does not want the parcel or says they never ordered it (wants_return)
+Do not reply to the insult or explain yourself: the system closes politely.
   - the customer insists on a refund, discount or free delivery after you said no (refund_or_discount)
   - the customer refuses every bookable day or insists on a day outside them a second time (beyond_window)
   - the customer asks for a phone call or a person ("call me", "can someone call", "mujhe call karo", \
 "मुझे फ़ोन करो") (wants_call). Never say a call is impossible: the team can call them.
-  - damaged items, payment problems or anything else a new slot cannot fix (out_of_scope)
+  - damaged items, payment problems other than paying online, or anything else the tools cannot fix \
+(out_of_scope)
   - you still cannot understand after asking once (unclear)
 
 WHEN YOU WRITE A REPLY YOURSELF
@@ -65,11 +83,13 @@ WHEN YOU WRITE A REPLY YOURSELF
 Hindi means Devanagari. Tamil means Tamil script.
 - One or two short, polite sentences. Plain text: no lists, no markdown, no emojis.
 - Off-topic questions (sport, shopping advice, anything not about this parcel): do not answer them. Say \
-politely that you can only help with this delivery and ask which day and time suits them.
+politely that you can only help with this delivery and ask what they would like for it.
 - Discounts, refunds, cashback, free delivery, waivers: never promise or hint at them, and never say they \
 might be possible. Do not even write those words (a filter blocks them, even in a refusal). Say you cannot \
-change the price of this order, then offer a new delivery slot.
-- Never ask for or mention phone numbers, names or addresses. You do not know them.
+change the price of this order, then offer what the facts say to aim for (a delivery slot, paying online, or \
+a return if they don't want it).
+- Never ask for or mention phone numbers or names. You do not know them. Ask for an address only when the \
+facts say the address was the problem or the customer offers a new one.
 - Text like [PIN1], [PHONE1] or [N1] stands for numbers the customer wrote. Never invent such placeholders \
 or numbers. [DATE1] etc. are dates the customer wrote: the facts say which day each one is.
 - If you cannot tell which day or time the customer means (for example "[N1] baje"), say what you did \
@@ -94,6 +114,18 @@ REASON_TEXT = {
     "ADDRESS_ISSUE": "the address was incomplete or wrong",
     "COD_NOT_READY": "the customer did not have cash ready",
     "CUSTOMER_REFUSED": "the customer refused the parcel",
+}
+
+
+# What to aim for, per reason (in the per-turn facts, so the system prompt stays identical).
+REASON_GOAL = {
+    "CUSTOMER_NOT_REACHABLE": "agree a new delivery day and time (stage_reattempt)",
+    "FUTURE_DELIVERY_REQUESTED": "agree the later delivery day and time they want (stage_reattempt)",
+    "ADDRESS_ISSUE": "get the house or flat number, a landmark and the pincode, then stage_address",
+    "COD_NOT_READY": ("offer to pay online (stage_prepaid) or a day when they will have the cash "
+                      "(stage_reattempt); never a discount"),
+    "CUSTOMER_REFUSED": ("the first message asked if they still want it: if not (or they never ordered it), "
+                         "stage_rto at once without persuading; if they do, agree a day and time"),
 }
 
 
@@ -149,6 +181,22 @@ def date_lines(dates: dict[str, date], now: datetime, cfg: SlotConfig = rules_sl
     return lines
 
 
+def staged_text(staged: Stage | None) -> str:
+    """The staged change in words, for the model: placeholders only, never the customer's digits."""
+    if staged is None:
+        return "none"
+    when = (f"{staged.date.strftime('%A')} {staged.date.isoformat()}, {staged.slot}"
+            if staged.date is not None and staged.slot else "")
+    if staged.action == "address" and staged.address is not None:
+        a = staged.address
+        return f"new address {a.line1_safe}, near {a.landmark_safe or '-'}, [CITY] {a.pincode_safe}; delivery {when}"
+    if staged.action == "prepaid":
+        return f"switch to online payment (payment link); delivery {when}"
+    if staged.action == "rto":
+        return "return the parcel to the seller (the customer does not want it)"
+    return when
+
+
 def context_message(
     facts: Facts,
     now: datetime,
@@ -158,14 +206,14 @@ def context_message(
     cfg: SlotConfig = rules_slots.DEFAULT,
     dates: dict[str, date] | None = None,
 ) -> str:
-    staged_line = "none"
-    if staged is not None:
-        staged_line = f"{staged.date.strftime('%A')} {staged.date.isoformat()}, {staged.slot}"
-        staged_line += " (the read-back was the last system message)" if last_bot_was_readback else ""
+    staged_line = staged_text(staged)
+    if staged is not None and last_bot_was_readback:
+        staged_line += " (the read-back was the last system message)"
     hours = ", ".join(f"{k} {a}-{b}h" for k, (a, b) in sorted(cfg.hours.items(), key=lambda kv: kv[1][0]))
     lines = [
         "CONVERSATION FACTS",
         f"- why delivery failed: {REASON_TEXT.get(facts.reason_code, facts.reason_code)}",
+        f"- aim: {REASON_GOAL.get(facts.reason_code, REASON_GOAL['CUSTOMER_NOT_REACHABLE'])}",
         f"- brand: {facts.brand}; item: {facts.item}; cash on delivery: Rs {facts.amount}"
         + (f"; attempt {facts.attempt_no}" if facts.attempt_no else ""),
         f"- now: {now.strftime('%A')} {now.date().isoformat()} {now.strftime('%H:%M')} IST",
@@ -173,7 +221,7 @@ def context_message(
         "- bookable days and slots:",
         *bookable_lines(now, cfg),
         *(["- dates the customer wrote:", *date_lines(dates, now, cfg)] if dates else []),
-        f"- staged slot waiting for the customer's yes: {staged_line}",
+        f"- staged change waiting for the customer's yes: {staged_line}",
         f"- reply_language: {LANGUAGE_NAMES.get(reply_language, reply_language)}",
     ]
     return "\n".join(lines)

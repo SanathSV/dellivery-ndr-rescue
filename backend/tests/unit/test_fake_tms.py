@@ -136,7 +136,90 @@ async def test_feed_pagination_and_awb_lookup(fake, client):
 
 async def test_unimplemented_endpoint_is_loud(client):
     with pytest.raises(NotImplementedError):
-        await client.rto("DLVT000001", "refused", idempotency_key="NDRT00001:rto")
+        await client.register_webhook("https://example.org/hook")
+
+
+# --- Phase 2 writes and pincodes (probed 24 Dec 2026) ------------------------------
+
+
+@pytest.mark.parametrize(
+    "pin, valid, serviceable",
+    [("560038", True, True), ("411021", True, True), ("999999", True, False), ("012345", True, False),
+     ("41102", False, False), ("1234567", False, False)],
+)
+async def test_pincode_lookup_matches_the_sandbox(client, pin, valid, serviceable):
+    r = await client.get_pincode(pin)
+    assert r.ok and r.data == {"pincode": pin, "valid": valid, "serviceable": serviceable}
+
+
+async def test_pincode_with_letters_is_no_route(client):
+    r = await client.get_pincode("abcdef")
+    assert r.status == 404 and r.code == "NOT_FOUND"
+
+
+async def test_address_update_echoes_the_address_and_keeps_the_ndr_open(fake, client):
+    r = await client.update_address("DLVT000001", "Flat 302, Shanti Apartments", "SBI ATM", "Delhi", "110016",
+                                    idempotency_key="NDRT00001:address")
+    assert r.ok and r.data["status"] == "NDR" and r.data["next_attempt"] is None
+    assert r.data["address"] == {"line1": "Flat 302, Shanti Apartments", "landmark": "SBI ATM", "city": "Delhi",
+                                 "pincode": "110016"}
+    assert fake.timeline("DLVT000001") == ["DELIVERY_FAILED", "ADDRESS_UPDATED"]
+    assert "NDRT00001" in [n["ndr_id"] for n in (await client.list_ndrs("open")).data["data"]]
+    booked = await client.reattempt("DLVT000001", "2026-12-24", "morning", idempotency_key=KEY)
+    assert booked.ok and fake.timeline("DLVT000001")[-1] == "REATTEMPT_SCHEDULED"
+
+
+@pytest.mark.parametrize("pin, code", [("41102", "BAD_PINCODE"), ("999999", "NOT_SERVICEABLE")])
+async def test_address_with_a_bad_pincode_is_refused_and_not_stored_under_the_key(fake, client, pin, code):
+    key = "NDRT00001:address"
+    r = await client.update_address("DLVT000001", "Flat 1", "x", "Delhi", pin, idempotency_key=key)
+    assert r.status == 422 and r.code == code
+    assert fake.timeline("DLVT000001") == ["DELIVERY_FAILED"]
+    again = await client.update_address("DLVT000001", "Flat 1", "x", "Delhi", "110016", idempotency_key=key)
+    assert again.ok and again.data["address"]["pincode"] == "110016"
+
+
+async def test_payment_mode_prepaid_gives_a_link_and_a_reattempt_can_follow(fake, client):
+    r = await client.set_payment_mode("DLVT000002", "prepaid", idempotency_key="NDRT00002:payment-mode")
+    assert r.ok and r.data["payment_mode"] == "PREPAID_PENDING" and r.data["status"] == "NDR"
+    assert r.data["payment_link"] == "https://pay.dellivery.example/DLVT000002"
+    booked = await client.reattempt("DLVT000002", "2026-12-24", "evening", idempotency_key="NDRT00002:reattempt")
+    assert booked.ok and booked.data["payment_mode"] == "PREPAID_PENDING"
+    assert fake.timeline("DLVT000002") == ["DELIVERY_FAILED", "PAYMENT_LINK_SENT", "REATTEMPT_SCHEDULED"]
+
+
+async def test_rto_confirms_and_closes_the_ndr(fake, client):
+    r = await client.rto("DLVT000003", "never_ordered", idempotency_key="NDRT00003:rto")
+    assert r.ok and r.data["status"] == "RTO_CONFIRMED"
+    assert fake.timeline("DLVT000003") == ["DELIVERY_FAILED", "RTO_CONFIRMED"]
+    assert "NDRT00003" not in [n["ndr_id"] for n in (await client.list_ndrs("open")).data["data"]]
+
+
+async def test_phase_2_writes_are_refused_after_an_opt_out(client):
+    await client.opt_out("DLVT000001", idempotency_key="NDRT00001:opt-out")
+    for r in (await client.update_address("DLVT000001", "Flat 1", "x", "Delhi", "110016",
+                                          idempotency_key="NDRT00001:address"),
+              await client.set_payment_mode("DLVT000001", idempotency_key="NDRT00001:payment-mode"),
+              await client.rto("DLVT000001", "x", idempotency_key="NDRT00001:rto")):
+        assert r.status == 409 and r.code == "OPTED_OUT"
+
+
+async def test_a_pincode_source_that_is_down_answers_500_and_changes_nothing(fake, client):
+    class Down:
+        async def lookup(self, pincode):
+            return None
+    fake.pincodes = Down()
+    assert (await client.get_pincode("560038")).status == 500
+    r = await client.update_address("DLVT000001", "Flat 1", "x", "Delhi", "560038", idempotency_key="k")
+    assert r.status == 500 and fake.timeline("DLVT000001") == ["DELIVERY_FAILED"]
+
+
+async def test_lost_reply_on_an_address_write_applies_it_once(fake, client):
+    fake.inject("lost", path_contains="/address")
+    first = await client.update_address("DLVT000001", "Flat 1", "x", "Delhi", "560038", idempotency_key="k")
+    assert first.outcome is Outcome.TRANSIENT
+    again = await client.update_address("DLVT000001", "Flat 1", "x", "Delhi", "560038", idempotency_key="k")
+    assert again.ok and fake.timeline("DLVT000001").count("ADDRESS_UPDATED") == 1
 
 
 # --- fault injection (EVAL-05) ---------------------------------------------------

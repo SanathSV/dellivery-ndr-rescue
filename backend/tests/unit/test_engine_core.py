@@ -6,7 +6,7 @@ from datetime import date
 from app.agent.harness import Agent
 from app.agent.tools import Desk, Stage
 from app.clock import FixedClock
-from app.engine.core import ConversationCore, NdrView
+from app.engine.core import PHASE_1_REASONS, ConversationCore, NdrView
 from tests.conftest import ist
 from tests.fakes import FakeLlm, call, said
 
@@ -15,9 +15,10 @@ NDR = NdrView("NDR1", "CUSTOMER_NOT_REACHABLE", "Plum", "Face wash", 399, custom
               city="Mumbai", preferred_language="en")
 
 
-def core_with(*replies) -> tuple[ConversationCore, FakeLlm]:
+def core_with(*replies, bot_reasons=None) -> tuple[ConversationCore, FakeLlm]:
     llm = FakeLlm(*replies)
-    return ConversationCore(Agent(llm), FixedClock(NOW)), llm
+    extra = {"bot_reasons": bot_reasons} if bot_reasons is not None else {}
+    return ConversationCore(Agent(llm), FixedClock(NOW), **extra), llm
 
 
 async def test_full_reattempt_flow():
@@ -88,8 +89,9 @@ async def test_language_follows_the_customer():
     assert "Tamil" in llm.requests[0][1]["content"]
 
 
-async def test_other_reasons_get_one_polite_handoff_in_phase_1():
-    core, llm = core_with()
+async def test_a_reason_switched_off_gets_one_polite_handoff():
+    """BOT_REASONS without ADDRESS_ISSUE: the Phase 1 behaviour, as an off switch per playbook."""
+    core, llm = core_with(bot_reasons=PHASE_1_REASONS)
     ndr = NdrView("NDR2", "ADDRESS_ISSUE", "Plum", "Face wash", 399, customer_name="Kavya Sharma")
     state, opener = core.start(ndr)
     assert opener == []
@@ -130,10 +132,10 @@ def test_a_different_landed_slot_is_a_date_move_only_when_the_tms_moved_it():
 
 
 async def test_a_reworded_opt_out_works_where_the_model_does_not_run():
-    """An address NDR (no model in Phase 1): 'stop bhejna band karo' must opt out, before or after the hand-off."""
+    """A switched-off reason (no model runs): 'stop bhejna band karo' must opt out, before or after the hand-off."""
     from app.agent.tools import OptOut
     for first in (None, "address galat hai"):
-        core, llm = core_with()
+        core, llm = core_with(bot_reasons=PHASE_1_REASONS)
         ndr = NdrView("NDR3", "ADDRESS_ISSUE", "Plum", "Face wash", 399, customer_name="Kavya Sharma")
         state, _ = core.start(ndr)
         if first:
@@ -143,3 +145,88 @@ async def test_a_reworded_opt_out_works_where_the_model_does_not_run():
         assert state.status == "opted_out" and isinstance(out.effect, OptOut)
         assert [m.template_id for m in out.sent] == ["optout_confirmed.hinglish"]
         assert llm.requests == []
+
+
+# --- Phase 2: results of chained writes, the return, the final-outcome guard ----------------------
+
+from app.agent.tools import StagedAddress  # noqa: E402
+
+ADDR = StagedAddress("Flat 302, Sector 21", "SBI ATM", "560038", "Bengaluru",
+                     "Flat [N1], Sector [N2]", "SBI ATM", "[PIN1]")
+ADDR_STAGE = Stage("address", date(2026, 12, 22), "evening", address=ADDR)
+COD = NdrView("NDR4", "COD_NOT_READY", "Plum", "Face wash", 1299, customer_name="Kavya Sharma", city="Pune")
+LINK = "https://pay.dellivery.example/DLV1"
+
+
+def writing(stage: Stage, ndr: NdrView = NDR):
+    core, _ = core_with()
+    state, _ = core.start(ndr)
+    state.status, state.pending_write = "confirming", stage
+    return core, state
+
+
+def test_address_booked_names_the_address_and_keeps_a_masked_copy():
+    core, state = writing(ADDR_STAGE)
+    sent = core.after_write(NDR, state, ok=True, landed=Stage("reattempt", date(2026, 12, 22), "evening"))
+    assert sent[0].template_id == "booked_address.en" and "560038" in sent[0].text and "Bengaluru" in sent[0].text
+    assert "560038" not in sent[0].safe_text and "[PIN1]" in sent[0].safe_text
+    assert state.status == "booked" and state.booked == ADDR_STAGE
+
+
+def test_a_refused_pincode_at_write_time_tells_the_customer_and_goes_to_the_desk():
+    core, state = writing(ADDR_STAGE)
+    sent = core.after_write(NDR, state, ok=False, desk_reason="tms_rejected:NOT_SERVICEABLE", pincode_refused=True)
+    assert sent[0].template_id == "pincode_not_serviceable_desk.en" and "560038" in sent[0].text
+    assert "[PIN1]" in sent[0].safe_text and state.desk_reason == "not_serviceable"
+
+
+def test_prepaid_booked_sends_the_link_and_hides_it_from_the_model():
+    core, state = writing(Stage("prepaid", date(2026, 12, 22), "evening"), COD)
+    sent = core.after_write(COD, state, ok=True, landed=Stage("reattempt", date(2026, 12, 22), "evening"),
+                            payment_link=LINK)
+    assert sent[0].template_id == "booked_prepaid.en" and LINK in sent[0].text and LINK not in sent[0].safe_text
+
+
+def test_prepaid_without_a_link_is_never_invented():
+    core, state = writing(Stage("prepaid", date(2026, 12, 22), "evening"), COD)
+    sent = core.after_write(COD, state, ok=True, landed=Stage("reattempt", date(2026, 12, 22), "evening"))
+    assert sent[0].template_id == "holding.en" and state.desk_reason == "payment_link_missing"
+
+
+def test_the_link_goes_out_even_after_the_holding_message_when_the_reattempt_failed():
+    core, state = writing(Stage("prepaid", date(2026, 12, 22), "evening"), COD)
+    sent = core.after_write(COD, state, ok=False, holding_sent=True, link_only=True, payment_link=LINK)
+    assert sent[0].template_id == "payment_link_holding.en" and LINK in sent[0].text and state.status == "desk"
+
+
+def test_nothing_is_sent_after_stop_whatever_the_write():
+    for stage in (ADDR_STAGE, Stage("rto", reason="never_ordered")):
+        core, state = writing(stage)
+        state.status = "opted_out"
+        assert core.after_write(NDR, state, ok=True, payment_link=LINK) == [] and state.booked == stage
+
+
+async def test_after_a_return_asking_again_is_answered_and_anything_else_goes_to_the_desk():
+    core, _ = core_with(said(None, call("stage_rto", reason="other")),
+                        said(None, call("stage_reattempt", day_offset=1, slot="morning")))
+    state, _ = core.start(NDR)
+    state.status, state.booked = "returned", Stage("rto", reason="never_ordered")
+    again = await core.handle(NDR, state, "cancel it")
+    assert again.sent[0].template_id == "rto_confirmed.en" and state.status == "returned"
+    other = await core.handle(NDR, state, "no wait, deliver tomorrow morning")
+    assert isinstance(other.effect, Desk) and state.desk_reason == "change_after_write"
+
+
+def test_a_shipment_returned_earlier_opens_with_the_return():
+    core, _ = core_with()
+    state, opener = core.start(NDR, booked=Stage("rto", reason="not_wanted"))
+    assert state.status == "returned" and opener[0].template_id == "rto_confirmed.en"
+
+
+def test_every_reason_has_its_own_opener():
+    for reason in ("CUSTOMER_NOT_REACHABLE", "FUTURE_DELIVERY_REQUESTED", "ADDRESS_ISSUE", "COD_NOT_READY",
+                   "CUSTOMER_REFUSED"):
+        core, _ = core_with()
+        ndr = NdrView("NDR9", reason, "Plum", "Face wash", 399, customer_name="Kavya Sharma")
+        state, opener = core.start(ndr)
+        assert state.status == "active" and opener[0].template_id == f"opener.{reason}.en"

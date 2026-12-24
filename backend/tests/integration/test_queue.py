@@ -50,12 +50,18 @@ class Ctx:
     ndr_pks: dict[int, int]
     sm: object
 
-    async def write(self, i: int, action: str = "reattempt", payload: dict | None = None) -> int:
+    async def write(self, i: int, action: str = "reattempt", payload: dict | None = None,
+                    depends_on: int | None = None) -> int:
         n = ndr(i)
         return await self.queue.enqueue_write(
             tms_key_id=self.key_id, action=action, awb=n["awb"], ndr_id=n["ndr_id"],
             ndr_pk=self.ndr_pks[i], payload=payload if payload is not None else (THU_MORNING if action == "reattempt" else {}),
+            depends_on=depends_on,
         )
+
+    async def chain(self, i: int, parent_action: str, parent_payload: dict) -> tuple[int, int]:
+        parent = await self.write(i, parent_action, parent_payload)
+        return parent, await self.write(i, "reattempt", THU_MORNING, depends_on=parent)
 
     def posts(self, i: int) -> list:
         return [c for c in self.fake.writes() if ndr(i)["awb"] in c.path]
@@ -316,3 +322,102 @@ async def test_an_idle_worker_stops_and_the_next_job_starts_a_new_one(ctx):
     second = await ctx.write(2)
     assert (await ctx.queue.wait_for(second, WAIT)).status == "done"
     assert ctx.fake.bookings("DLVQ000001") == 1 and ctx.fake.bookings("DLVQ000002") == 1
+
+
+# --- Phase 2: address / payment-mode before the re-attempt, RTO (TMS-07, TMS-09) -----------------
+
+ADDRESS = {"line1": "Flat 302, Shanti Apartments, Sector 21", "landmark": "SBI ATM", "city": "Mumbai",
+           "pincode": "560038"}
+
+
+async def test_address_then_reattempt_lands_in_order(paused_ctx):
+    c = paused_ctx
+    parent, child = await c.chain(1, "address", ADDRESS)
+    c.queue.ensure_worker(c.key_id)
+    tail = await c.queue.wait_for(child, WAIT)
+    head = await c.queue.get(parent)
+    assert head.status == "done" and tail.status == "done" and tail.depends_on == parent
+    assert head.idempotency_key == "NDRQ00001:address"
+    assert c.fake.timeline("DLVQ000001") == ["DELIVERY_FAILED", "ADDRESS_UPDATED", "REATTEMPT_SCHEDULED"]
+    assert c.fake.shipments["DLVQ000001"]["address"] == ADDRESS
+
+
+async def test_lost_reply_on_the_address_still_one_update_and_the_reattempt_runs(ctx):
+    ctx.fake.inject("lost", path_contains="/address")
+    parent, child = await ctx.chain(1, "address", ADDRESS)
+    tail = await ctx.queue.wait_for(child, WAIT)
+    assert tail.status == "done" and (await ctx.queue.get(parent)).attempts == 2
+    assert ctx.fake.timeline("DLVQ000001").count("ADDRESS_UPDATED") == 1
+    assert ctx.fake.bookings("DLVQ000001") == 1
+
+
+@pytest.mark.parametrize("pincode, code", [("999999", "NOT_SERVICEABLE"), ("56003", "BAD_PINCODE")])
+async def test_a_refused_address_cancels_the_reattempt_which_is_never_sent(ctx, pincode, code):
+    parent, child = await ctx.chain(1, "address", {**ADDRESS, "pincode": pincode})
+    tail = await ctx.queue.wait_for(child, WAIT)
+    head = await ctx.queue.get(parent)
+    assert head.status == "failed" and head.result["code"] == code
+    assert tail.status == "cancelled" and tail.last_error == "parent_failed"
+    assert [p.path.rsplit("/", 1)[1] for p in ctx.posts(1)] == ["address"]
+    assert ctx.fake.bookings("DLVQ000001") == 0
+    async with ctx.sm() as s:
+        types = (await s.scalars(select(Event.type).where(Event.ndr_pk == ctx.ndr_pks[1]))).all()
+    assert "job_cancelled" in types
+
+
+async def test_payment_mode_strictly_before_the_reattempt_even_with_a_500(ctx):
+    ctx.fake.inject("500", path_contains="/payment-mode")
+    parent, child = await ctx.chain(2, "payment-mode", {"mode": "prepaid"})
+    tail = await ctx.queue.wait_for(child, WAIT)
+    head = await ctx.queue.get(parent)
+    assert head.status == "done" and tail.status == "done"
+    assert head.result["data"]["payment_link"] == "https://pay.dellivery.example/DLVQ000002"
+    assert [p.path.rsplit("/", 1)[1] for p in ctx.posts(2)] == ["payment-mode", "payment-mode", "reattempt"]
+
+
+async def test_stop_mid_chain_lands_the_chain_then_the_opt_out(paused_ctx):
+    c = paused_ctx
+    parent, child = await c.chain(1, "address", ADDRESS)
+    opt_out = await c.write(1, action="opt-out")
+    c.queue.ensure_worker(c.key_id)
+    o = await c.queue.wait_for(opt_out, WAIT)
+    assert o.status == "done" and o.depends_on == child  # waits for the chain's last write
+    assert [p.path.rsplit("/", 1)[1] for p in c.posts(1)] == ["address", "reattempt", "opt-out"]
+
+
+async def test_an_opt_out_is_never_cancelled_when_the_chain_fails(paused_ctx):
+    c = paused_ctx
+    parent, child = await c.chain(1, "address", {**ADDRESS, "pincode": "999999"})
+    opt_out = await c.write(1, action="opt-out")
+    c.queue.ensure_worker(c.key_id)
+    o = await c.queue.wait_for(opt_out, WAIT)
+    assert o.status == "done" and (await c.queue.get(child)).status == "cancelled"
+    assert [p.path.rsplit("/", 1)[1] for p in c.posts(1)] == ["address", "opt-out"]
+
+
+async def test_rto_is_one_write_and_is_checked(ctx):
+    job = await ctx.queue.wait_for(await ctx.write(3, "rto", {"reason": "never_ordered"}), WAIT)
+    assert job.status == "done" and job.idempotency_key == "NDRQ00003:rto"
+    assert ctx.fake.timeline("DLVQ000003") == ["DELIVERY_FAILED", "RTO_CONFIRMED"]
+
+
+@pytest.mark.parametrize(
+    "action, request_, data, ok",
+    [
+        ("address", ADDRESS, {"address": ADDRESS}, True),
+        ("address", ADDRESS, {"address": {**ADDRESS, "pincode": "560037"}}, False),
+        ("payment-mode", {"mode": "prepaid"}, {"payment_mode": "PREPAID_PENDING", "payment_link": "https://x"}, True),
+        ("payment-mode", {"mode": "prepaid"}, {"payment_mode": "PREPAID_PENDING", "payment_link": None}, False),
+        ("payment-mode", {"mode": "prepaid"}, {"payment_mode": "COD", "payment_link": "https://x"}, False),
+        ("rto", {"reason": "x"}, {"status": "RTO_CONFIRMED"}, True),
+        ("rto", {"reason": "x"}, {"status": "NDR"}, False),
+    ],
+)
+def test_every_write_type_is_checked_against_its_request(action, request_, data, ok):
+    from app.tms.queue import matches_request
+    assert matches_request(action, request_, data) is ok
+
+
+def test_a_shipment_read_without_the_link_still_verifies_a_payment_mode_write():
+    from app.tms.queue import matches_request
+    assert matches_request("payment-mode", {"mode": "prepaid"}, {"payment_mode": "PREPAID_PENDING"}, verifying=True)

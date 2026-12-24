@@ -18,6 +18,11 @@
 waiting for the TMS, so a STOP sent meanwhile is handled at once: the confirmed booking
 still lands first (decision A, enforced by the queue) and no "booked" message follows.
 
+Phase 2 chains (TMS-09): a confirmed address is two jobs, address → re-attempt; prepaid is
+payment-mode → re-attempt; a return is one rto job. The turn waits for the chain's last job
+and reads the first one's result for the payment link or the reason it failed. A pincode
+the TMS refused at write time corrects the pincode cache at once.
+
 Desk items are, in Phase 1, the conversation's `desk` state + `desk_reason` + a
 `desk_item_created` event (the desk console reads them in a later phase).
 """
@@ -37,10 +42,10 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent.harness import Agent
-from app.agent.tools import Confirm, Desk, OptOut, Stage
+from app.agent.tools import Confirm, Desk, OptOut, Stage, StagedAddress
 from app.clock import Clock, FixedClock, SystemClock
 from app.engine import events
-from app.engine.core import ConversationCore, ConvState, Message, NdrView, TurnOutput
+from app.engine.core import ALL_REASONS, ConversationCore, ConvState, Message, NdrView, TurnOutput
 from app.models import Conversation, Cost, Job, Ndr
 from app.models import Message as MessageRow
 from app.models import OptOut as OptOutRow
@@ -59,6 +64,8 @@ class EngineConfig:
     hindi_opener_script: str = "roman"
     slot_cfg: SlotConfig = field(default_factory=lambda: rules_slots.DEFAULT)
     late_wait_s: float = 300.0  # one wait of a background settler before it checks again
+    bot_reasons: tuple[str, ...] = ALL_REASONS  # BOT_REASONS: the playbooks switched on
+    ops_contact: str = "support@dellivery.example"  # OPS_CONTACT: shown in the polite close
 
 
 @dataclass(frozen=True)
@@ -79,21 +86,43 @@ class NdrNotFound(LookupError):
 
 _DB_STATE = {"confirming": "writing"}  # core status -> conversations.state
 _CORE_STATUS = {"writing": "confirming", "awaiting_confirm": "active"}
-_OUTCOME = {"booked": "rescue_booked", "opted_out": "opted_out", "desk": "desk"}
-_RESOLVED = ("booked", "opted_out")
+_OUTCOME = {"booked": "rescue_booked", "returned": "rto_confirmed", "opted_out": "opted_out", "desk": "desk"}
+_RESOLVED = ("booked", "returned", "opted_out")
+_PINCODE_REFUSALS = ("NOT_SERVICEABLE", "BAD_PINCODE")
+# The first job of a chain, per confirmed action; its re-attempt follows (TMS-09).
+_CHAIN_HEAD = {"address": "address", "prepaid": "payment-mode"}
 
 
 def _stage_json(s: Stage | None) -> dict[str, Any] | None:
+    """The staged change, for our own database (conversations.staged_action / booking). It holds
+    the real address the customer gave, like the messages table; events never get it."""
     if s is None:
         return None
-    return {"action": s.action, "date": s.date.isoformat(), "slot": s.slot, "offered_instead": s.offered_instead}
+    out: dict[str, Any] = {"action": s.action, "date": s.date.isoformat() if s.date else None, "slot": s.slot,
+                           "offered_instead": s.offered_instead}
+    if s.address is not None:
+        out["address"] = {k: getattr(s.address, k) for k in StagedAddress.__dataclass_fields__}
+    if s.reason is not None:
+        out["reason"] = s.reason
+    return out
 
 
 def _stage_of(d: dict[str, Any] | None) -> Stage | None:
-    if not d or not d.get("date"):
+    if not d:
         return None
-    return Stage(d.get("action", "reattempt"), date.fromisoformat(d["date"]), d["slot"],
-                 bool(d.get("offered_instead", False)))
+    action = d.get("action", "reattempt")
+    if action != "rto" and not d.get("date"):
+        return None
+    a = d.get("address")
+    return Stage(action, date.fromisoformat(d["date"]) if d.get("date") else None, d.get("slot"),
+                 bool(d.get("offered_instead", False)), address=StagedAddress(**a) if a else None,
+                 reason=d.get("reason"))
+
+
+def _event_stage(s: Stage) -> dict[str, Any]:
+    """A staged change for the event log: what and when, never the address."""
+    return {"action": s.action, "date": s.date.isoformat() if s.date else None, "slot": s.slot,
+            "offered_instead": s.offered_instead}
 
 
 def _load_state(conv: Conversation, rows: list[MessageRow]) -> ConvState:
@@ -144,6 +173,15 @@ def _desk_reason(view: JobView) -> str:
     return view.last_error or "write_failed"
 
 
+def _payment_link(job: JobView | None) -> str | None:
+    """The link the TMS returned for the switch to prepaid (its write or its verification read)."""
+    if job is None or job.action != "payment-mode" or job.status != "done":
+        return None
+    data = (job.result or {}).get("data")
+    link = data.get("payment_link") if isinstance(data, dict) else None
+    return link if isinstance(link, str) and link.startswith("https://") else None
+
+
 async def _opted_out(s: AsyncSession, ndr: Ndr) -> bool:
     """Has this NDR's phone opted out on this NDR's TMS tenant? (R5, per tenant: see `models.OptOut`)"""
     if not ndr.phone:
@@ -167,12 +205,17 @@ class Engine:
         agent: Agent,
         config: EngineConfig | None = None,
         clock: Clock | None = None,
+        pincodes: Any = None,
     ):
+        """`pincodes`: the TMS pincode check (`app.tms.pincodes.PincodeService`: `check(key_id, pin)`,
+        `record_refusal(key_id, pin, code)`). None: addresses are read back unchecked and the
+        address write is the only check."""
         self._sm = sessionmaker
         self.queue = queue
         self.agent = agent
         self.config = config or EngineConfig()
         self.clock = clock or SystemClock()
+        self.pincodes = pincodes
         self._locks: dict[str, asyncio.Lock] = {}
         self._settlers: dict[int, asyncio.Task[None]] = {}
 
@@ -187,13 +230,14 @@ class Engine:
             ndr = await s.get(Ndr, ndr_pk)
             if ndr is None:
                 raise NdrNotFound(ndr_pk)
-            # One booking per shipment: an earlier conversation's re-attempt (done or in flight)
-            # is the booking; this conversation must not ask for a day again (TMS-10).
+            # One outcome per shipment: an earlier conversation's re-attempt or return (done or in
+            # flight) stands; this conversation must not ask again (TMS-10). The real TMS accepts a
+            # re-attempt after an RTO (verified 24 Dec), so this check is ours to make.
             prior = await s.scalar(
-                select(Job).where(Job.ndr_pk == ndr.id, Job.kind == "write", Job.action == "reattempt",
+                select(Job).where(Job.ndr_pk == ndr.id, Job.kind == "write", Job.action.in_(("reattempt", "rto")),
                                   Job.status.in_(("done", "queued", "sending", "verifying")))
                 .order_by(Job.id.desc()).limit(1))
-            prior_slot = _stage_of({"action": "reattempt", **(prior.payload or {})}) if prior else None
+            prior_slot = _stage_of({"action": prior.action, **(prior.payload or {})}) if prior else None
             done = prior is not None and prior.status == "done"
             state, opener = self._core(clock).start(_view(ndr), booked=prior_slot if done else None,
                                                     writing=prior_slot if prior is not None and not done else None)
@@ -232,10 +276,11 @@ class Engine:
             n_before, prev_status = len(state.messages), state.status
             if loaded.phone_opted_out and state.status != "opted_out":
                 state.status, state.staged = "opted_out", None  # opted out in another conversation
-            out = await self._core(clock).handle(_view(ndr), state, text)
-            job_id = await self._enqueue(loaded.conv, ndr, out)  # before saving: the queue is idempotent
+            out = await self._core(clock).handle(_view(ndr), state, text,
+                                                 pincode_lookup=self._pincode_lookup(loaded.conv.tms_key_id))
+            job_id, parent_id = await self._enqueue(loaded.conv, ndr, out)  # before saving: the queue is idempotent
             sent = await self._persist(conversation_id, ndr, state, n_before, clock,
-                                       turn=out, prev_status=prev_status, job_id=job_id)
+                                       turn=out, prev_status=prev_status, job_id=job_id, parent_id=parent_id)
         if job_id is None:
             return Reply(conversation_id, sent)
         sent += await self._await_write(conversation_id, job_id, started + self.config.turn_timeout_s)
@@ -315,22 +360,39 @@ class Engine:
                 booking["holding_sent"] = True
                 ev = ("write_pending", {"job_id": view.id, "job_status": view.status})
             elif view.status == "done":
-                landed = _stage_of({"action": "reattempt", **(view.payload or {})})
-                core.after_write(nv, state, ok=True, landed=landed, moved_by_tms=bool(booking.get("moved")))
-                booking.update(settled="done", landed=_stage_json(landed))
-                ev = ("write_settled", {"job_id": view.id, "job_status": "done", "landed": _stage_json(landed),
+                parent = await self._parent(booking)
+                landed = _stage_of({"action": "reattempt", **(view.payload or {})}) if view.action == "reattempt" \
+                    else None
+                core.after_write(nv, state, ok=True, landed=landed, moved_by_tms=bool(booking.get("moved")),
+                                 payment_link=_payment_link(parent), holding_sent=bool(booking.get("holding_sent")))
+                booking.update(settled="done", landed=_stage_json(state.booked))
+                ev = ("write_settled", {"job_id": view.id, "job_status": "done", "action": view.action,
+                                        "parent_job_id": parent.id if parent else None,
+                                        "landed": _event_stage(landed) if landed else None,
                                         "desk_reason": state.desk_reason if state.status == "desk" else None})
             else:
-                res = view.result or {}
+                parent = await self._parent(booking)
+                # A chain whose first write failed: that write's answer is the reason (TMS-09).
+                failed = parent if parent is not None and parent.status == "failed" else view
+                res = failed.result or {}
                 tms_opted_out = res.get("code") == "OPTED_OUT"
                 if tms_opted_out:  # TMS-08: the TMS says they opted out: nothing more is sent
                     state.status, state.staged = "opted_out", None
-                reason = _desk_reason(view)
+                refused = failed.action == "address" and res.get("code") in _PINCODE_REFUSALS
+                wanted = state.pending_write
+                if refused and self.pincodes is not None and wanted is not None and wanted.address is not None:
+                    self.pincodes.record_refusal(conv.tms_key_id, wanted.address.pincode, res.get("code"))
+                link_only = parent is not None and parent.action == "payment-mode" and parent.status == "done"
+                reason = ("bad_pincode" if res.get("code") == "BAD_PINCODE" else "not_serviceable") if refused \
+                    else _desk_reason(failed)
                 core.after_write(nv, state, ok=False, desk_reason=reason,
-                                 holding_sent=bool(booking.get("holding_sent")))
+                                 holding_sent=bool(booking.get("holding_sent")), pincode_refused=refused,
+                                 link_only=link_only, payment_link=_payment_link(parent) if link_only else None)
                 booking.update(settled="failed", error=reason)
-                ev = ("write_settled", {"job_id": view.id, "job_status": view.status, "error": reason,
-                                        "code": res.get("code"), "tms_opted_out": tms_opted_out})
+                ev = ("write_settled", {"job_id": view.id, "job_status": view.status, "action": view.action,
+                                        "parent_job_id": parent.id if parent else None,
+                                        "failed_job_id": failed.id, "error": reason, "code": res.get("code"),
+                                        "tms_opted_out": tms_opted_out, "link_sent": link_only})
             return await self._persist(cid, ndr, state, n_before, clock, booking=booking, extra_event=ev,
                                        record_tms_opt_out=ev[1].get("tms_opted_out", False))
 
@@ -363,7 +425,23 @@ class Engine:
         return FixedClock(conv.clock_override) if conv.clock_override else self.clock
 
     def _core(self, clock: Clock) -> ConversationCore:
-        return ConversationCore(self.agent, clock, self.config.slot_cfg, self.config.hindi_opener_script)
+        return ConversationCore(self.agent, clock, self.config.slot_cfg, self.config.hindi_opener_script,
+                                bot_reasons=self.config.bot_reasons, ops_contact=self.config.ops_contact)
+
+    def _pincode_lookup(self, tms_key_id: int):
+        """The pincode check on this conversation's own TMS tenant (each key is its own client)."""
+        if self.pincodes is None:
+            return None
+        pincodes = self.pincodes
+
+        async def lookup(pincode: str):
+            return await pincodes.check(tms_key_id, pincode)
+
+        return lookup
+
+    async def _parent(self, booking: dict[str, Any]) -> JobView | None:
+        pid = booking.get("parent_id")
+        return await self.queue.get(int(pid)) if pid else None
 
     async def _load(self, cid: str) -> _Loaded:
         async with self._sm() as s:
@@ -376,21 +454,34 @@ class Engine:
                 select(MessageRow).where(MessageRow.conversation_id == cid).order_by(MessageRow.id))).all())
             return _Loaded(conv, ndr, _load_state(conv, rows), await _opted_out(s, ndr))
 
-    async def _enqueue(self, conv: Conversation, ndr: Ndr, out: TurnOutput) -> int | None:
-        """The TMS write an effect needs. Returns the job id to wait for (confirmed writes only)."""
+    async def _enqueue(self, conv: Conversation, ndr: Ndr, out: TurnOutput) -> tuple[int | None, int | None]:
+        """The TMS writes an effect needs. Returns (the job to wait for, the chain's first job)."""
         common = {"tms_key_id": conv.tms_key_id, "awb": ndr.awb, "ndr_id": ndr.ndr_id, "ndr_pk": ndr.id,
                   "conversation_id": conv.id}
         if isinstance(out.effect, OptOut):
             await self.queue.enqueue_write(action="opt-out", **common)  # P0; waits for a confirmed write
-            return None
-        if isinstance(out.effect, Confirm):
-            st = out.effect.staged
-            return await self.queue.enqueue_write(action="reattempt", payload={"date": st.date.isoformat(),
-                                                                               "slot": st.slot}, **common)
-        return None
+            return None, None
+        if not isinstance(out.effect, Confirm):
+            return None, None
+        st = out.effect.staged
+        if st.action == "rto":
+            return await self.queue.enqueue_write(action="rto", payload={"reason": st.reason or "other"},
+                                                  **common), None
+        parent = None
+        if st.action == "address" and st.address is not None:
+            a = st.address
+            parent = await self.queue.enqueue_write(
+                action="address", payload={"line1": a.line1, "landmark": a.landmark or None, "city": a.city,
+                                           "pincode": a.pincode}, **common)
+        elif st.action == "prepaid":
+            parent = await self.queue.enqueue_write(action="payment-mode", payload={"mode": "prepaid"}, **common)
+        tail = await self.queue.enqueue_write(action="reattempt", depends_on=parent,
+                                              payload={"date": st.date.isoformat(), "slot": st.slot}, **common)
+        return tail, parent
 
     async def _persist(self, cid: str, ndr: Ndr, state: ConvState, n_before: int, clock: Clock, *,
                        turn: TurnOutput | None = None, prev_status: str | None = None, job_id: int | None = None,
+                       parent_id: int | None = None,
                        booking: dict[str, Any] | None = None, extra_event: tuple[str, dict[str, Any]] | None = None,
                        record_tms_opt_out: bool = False) -> list[str]:
         """Save one step (a turn or a write result) in one short transaction. Returns the texts to send."""
@@ -428,16 +519,18 @@ class Engine:
                 else:
                     ev("desk_item_created", {"reason": effect.reason})
             elif isinstance(effect, Stage):
-                ev("staged", {"date": effect.date.isoformat(), "slot": effect.slot,
-                              "offered_instead": effect.offered_instead})
+                ev("staged", _event_stage(effect))
             elif isinstance(effect, Confirm):
-                booking = {"job_id": job_id, "wanted": _stage_json(effect.staged), "landed": None,
-                           "holding_sent": False, "settled": None}
-                ev("write_requested", {"job_id": job_id, "action": "reattempt"})
+                booking = {"job_id": job_id, "parent_id": parent_id, "wanted": _stage_json(effect.staged),
+                           "landed": None, "holding_sent": False, "settled": None}
+                ev("write_requested", {"job_id": job_id, "parent_job_id": parent_id, "action": effect.staged.action})
             if turn is not None and turn.agent is not None:
                 a = turn.agent
                 s.add(Cost(conversation_id=cid, kind="model", tokens_in=a.usage.prompt_tokens,
                            tokens_out=a.usage.completion_tokens, amount_inr=a.cost_inr, at=now))
+                for t in a.tool_log:  # valid / serviceable / cached; never the pincode itself
+                    if isinstance(t.get("result"), dict) and t["result"].get("pincode_check"):
+                        ev("pincode_checked", dict(t["result"]["pincode_check"]))
                 ev("agent_turn", {"rounds": a.rounds, "guards": list(a.guards),
                                   "tools": [t.get("name") for t in a.tool_log],
                                   "effect": type(effect).__name__ if effect else None,

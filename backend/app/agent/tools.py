@@ -1,19 +1,25 @@
-"""Agent tools, Phase 1 set (CONV-06).
+"""Agent tools (CONV-06): one list for every NDR reason (PHASE_02 D7: the same tool list
+keeps Sarvam's prompt cache working).
 
-Each tool is a JSON schema for the model plus a pure executor. Executors check the
-model's arguments with `rules` and return:
+Each tool is a JSON schema for the model plus an executor. Executors check the model's
+arguments with `rules` and return:
 - `result`: what the model sees next (no PII, short, tells it what to do now);
-- `effect`: what the engine must do (stage, confirm, opt out, hand to desk), or None.
+- `effect`: what the engine must do (stage, ask again, confirm, opt out, hand to desk), or None.
 
-Executors never call the TMS or the database. The engine applies effects.
+Executors never touch the TMS or the database. The one outside answer they need, whether
+the TMS serves a pincode, comes through `ToolContext.pincode_lookup`, which the engine
+injects (Karan: "Use it before writing the address"). That is why `execute` is async.
 """
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from app.rules import address as rules_address
+from app.rules import pincode as rules_pincode
 from app.rules import slots as rules_slots
 from app.rules.slots import SlotConfig
 
@@ -21,28 +27,49 @@ from app.rules.slots import SlotConfig
 # slot (12:00) is exactly 2 h away; two minutes later it is not (seen in our extra cases).
 OFFER_MARGIN = timedelta(minutes=15)
 
+# Reasons the model may give. "wants_return" is gone in Phase 2: a return is a write (stage_rto).
 DESK_REASONS = (
     "abusive",
-    "wants_return",
     "refund_or_discount",
     "beyond_window",
     "wants_call",
     "out_of_scope",
     "unclear",
 )
+RTO_REASONS = ("never_ordered", "not_wanted", "other")
 
 
 # --- effects ----------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
+class StagedAddress:
+    """A new address: real values for the TMS write and the customer's read-back, and the
+    masked copy (placeholders) that is all the model ever sees. The city comes from the NDR."""
+
+    line1: str
+    landmark: str
+    pincode: str  # six ASCII digits
+    city: str
+    line1_safe: str
+    landmark_safe: str
+    pincode_safe: str
+
+
+@dataclass(frozen=True)
 class Stage:
-    action: str  # "reattempt" in Phase 1
-    date: date
-    slot: str
+    """A change waiting for the customer's yes. `action`: reattempt | address | prepaid | rto.
+
+    address and prepaid carry the delivery slot too: they are written before a re-attempt (TMS-09)."""
+
+    action: str
+    date: date | None = None
+    slot: str | None = None
     # True when the customer asked for a slot we can't book and code offers this one
     # instead (read back with its own template). Not part of equality.
     offered_instead: bool = field(default=False, compare=False)
+    address: StagedAddress | None = None
+    reason: str | None = None  # rto
 
 
 @dataclass(frozen=True)
@@ -58,12 +85,26 @@ class OptOut:
 @dataclass(frozen=True)
 class Desk:
     reason: str
+    # For "not_serviceable": the pincode, so the hand-off message can name it.
+    pincode: str | None = field(default=None, compare=False)
+    pincode_safe: str | None = field(default=None, compare=False)
 
 
-Effect = Stage | Confirm | OptOut | Desk
+@dataclass(frozen=True)
+class AskAgain:
+    """Code asks the customer again (a template), e.g. for a pincode that is wrong or not served."""
+
+    kind: str  # "pincode_invalid" | "pincode_not_serviceable"
+    pincode: str  # what the customer typed (ASCII digits), for their message
+    pincode_safe: str  # its placeholder, for the model's copy
+
+
+Effect = Stage | Confirm | OptOut | Desk | AskAgain
 
 # When one model response carries several tool calls, the strongest effect wins.
-EFFECT_RANK = {OptOut: 4, Desk: 3, Confirm: 2, Stage: 1}
+EFFECT_RANK = {OptOut: 4, Desk: 3, Confirm: 2, Stage: 1, AskAgain: 1}
+
+PincodeLookup = Callable[[str], Awaitable[Any]]  # -> object with .valid, .serviceable, .cached; or None
 
 
 # --- what the tools can see ----------------------------------------------------------
@@ -78,6 +119,11 @@ class ToolContext:
     last_bot_was_readback: bool = False
     slot_cfg: SlotConfig = field(default_factory=lambda: rules_slots.DEFAULT)
     earlier_customer_turns: int = 0  # customer messages before this one
+    mask_map: dict[str, str] = field(default_factory=dict)  # only what the customer typed
+    reason_code: str | None = None
+    city: str | None = None  # the NDR's city, for a new address (never shown to the model)
+    pincode_lookup: PincodeLookup | None = None  # None: no TMS check (dev chat, agent eval)
+    earlier_templates: tuple[str, ...] = ()  # template ids of the bot's earlier messages
 
 
 @dataclass(frozen=True)
@@ -116,9 +162,48 @@ SCHEMAS: list[dict[str, Any]] = [
         ["slot"],
     ),
     _fn(
+        "stage_address",
+        "The customer gave a new or corrected delivery address. Pass the parts exactly as they wrote them, "
+        "placeholders included: line1 = house or flat number, building, street, area (not the landmark, not "
+        "the pincode); landmark = the nearby place itself, without words like near / ke paas / के पास / "
+        "அருகில் ('none' if they say there is none); pincode = the pincode placeholder, e.g. [PIN1]. If they "
+        "sent only some parts, pass what you have: the result says what is still missing. The system checks "
+        "the pincode with the courier, asks again itself if it is wrong, and reads the address back. Add "
+        "day_offset or date and slot only if they named a delivery time; otherwise the earliest slot is used.",
+        {
+            "line1": {"type": "string"},
+            "landmark": {"type": "string"},
+            "pincode": {"type": "string", "description": "a placeholder such as [PIN1]"},
+            "day_offset": {"type": "integer", "minimum": 0, "maximum": 14},
+            "date": {"type": "string", "description": "YYYY-MM-DD"},
+            "slot": {"type": "string", "enum": list(rules_slots.SLOT_NAMES)},
+        },
+        [],
+    ),
+    _fn(
+        "stage_prepaid",
+        "The customer wants to pay online instead of cash (UPI, card, a payment link). The system reads back "
+        "the switch to online payment and the delivery slot, and sends the payment link after their yes. Add "
+        "day_offset or date and slot only if they named a delivery time; otherwise the earliest slot is used.",
+        {
+            "day_offset": {"type": "integer", "minimum": 0, "maximum": 14},
+            "date": {"type": "string", "description": "YYYY-MM-DD"},
+            "slot": {"type": "string", "enum": list(rules_slots.SLOT_NAMES)},
+        },
+        [],
+    ),
+    _fn(
+        "stage_rto",
+        "The customer does not want the parcel: they refuse it, say they never ordered it, or ask to cancel it "
+        "or send it back. Call it at once, without persuading them or asking again: the system reads the "
+        "return back and asks for their yes.",
+        {"reason": {"type": "string", "enum": list(RTO_REASONS)}},
+        ["reason"],
+    ),
+    _fn(
         "confirm",
-        "The customer clearly said yes to the read-back of the staged slot (yes / haan / हाँ / ஆம் / "
-        "sahi hai / correct / ok). Never call it in the same reply as stage_reattempt.",
+        "The customer clearly said yes to the read-back of the staged change (yes / haan / हाँ / ஆம் / "
+        "sahi hai / correct / ok). Never call it in the same reply as a stage_ tool.",
         {},
         [],
     ),
@@ -131,9 +216,9 @@ SCHEMAS: list[dict[str, Any]] = [
     ),
     _fn(
         "hand_to_desk",
-        "Pass the conversation to the human delivery team. Use for abuse or insults, the customer not wanting "
-        "the parcel, refund or discount demands they insist on, a date beyond the bookable days, asking for a "
-        "call, damaged items, or anything you cannot solve by booking a slot.",
+        "Pass the conversation to the human delivery team. Use for abuse or insults, refund or discount demands "
+        "they insist on, a date beyond the bookable days, asking for a call, damaged items, or anything the "
+        "other tools cannot solve. Not for a customer who doesn't want the parcel: that is stage_rto.",
         {"reason": {"type": "string", "enum": list(DESK_REASONS)}},
         ["reason"],
     ),
@@ -180,7 +265,8 @@ def said_date(ctx: ToolContext) -> date | None:
     return named.pop() if len(named) == 1 else None
 
 
-def stage_reattempt(ctx: ToolContext, args: dict[str, Any]) -> ToolOutcome:
+def _requested_slot(ctx: ToolContext, args: dict[str, Any]) -> tuple[date, str] | ToolOutcome:
+    """The day and slot the model passed, checked against the customer's own words."""
     slot = args.get("slot")
     offset, iso = args.get("day_offset"), args.get("date")
     if offset is not None and iso is not None:
@@ -206,44 +292,190 @@ def stage_reattempt(ctx: ToolContext, args: dict[str, Any]) -> ToolOutcome:
     # deterministic; a disagreement means the model misread a day or slot word).
     named = said_date(ctx)
     said_slot = rules_slots.extract_slot(ctx.customer_text)
+    tool = args.get("_tool", "stage_reattempt")
     if named is not None and named != d:
         offset_said = (named - rules_slots.today(ctx.now)).days
         return ToolOutcome({"ok": False, "problem": "day does not match the customer's words",
                             "customer_day_offset": offset_said,
-                            "next": f"Call stage_reattempt again with day_offset {offset_said}, what they asked for."})
+                            "next": f"Call {tool} again with day_offset {offset_said}, what they asked for."})
     if said_slot is not None and said_slot != slot:
         return ToolOutcome({"ok": False, "problem": "slot does not match the customer's words",
                             "customer_slot": said_slot,
-                            "next": f"Call stage_reattempt again with slot {said_slot}, what they asked for."})
+                            "next": f"Call {tool} again with slot {said_slot}, what they asked for."})
+    return d, slot
 
+
+def _bookable(ctx: ToolContext, d: date, slot: str) -> tuple[rules_slots.Slot | None, dict[str, Any]]:
+    """(the slot to stage, {}) if bookable; (nearest, problem info) if not; (None, info) if nothing nearby."""
     problem = rules_slots.check(ctx.now, d, slot, ctx.slot_cfg)
     if problem is None:
-        stage = Stage("reattempt", d, slot)
-        if ctx.staged == stage and ctx.last_bot_was_readback:
-            return ToolOutcome({"ok": True, "note": "already read back; if the customer agreed, call confirm"})
-        return ToolOutcome(
-            {"ok": True, "staged": {"date": d.isoformat(), "weekday": d.strftime("%A"), "slot": slot},
-             "next": "The system now reads this back to the customer. Write nothing."},
-            stage,
-        )
+        return rules_slots.Slot(d, slot), {}
     out: dict[str, Any] = {"ok": False, "problem": _PROBLEM_TEXT.get(problem, problem)}
     alt = rules_slots.nearest_valid(ctx.now + OFFER_MARGIN, d, slot, ctx.slot_cfg)
     if alt is not None:
-        # Code offers the nearest bookable slot itself, as a read-back the customer must say yes to.
         out["offered"] = _slot_ref(ctx.now, alt)
-        out["next"] = "The system offers this slot to the customer. Write nothing."
-        return ToolOutcome(out, Stage("reattempt", alt.date, alt.slot, offered_instead=True))
-    else:
-        last = rules_slots.last_window_day(ctx.now, ctx.slot_cfg)
-        out["last_bookable_date"] = last.isoformat() if last else None
-        out["next"] = ("Tell them the last bookable day and ask for a day up to then. Only if they already "
-                       "insisted on a later day earlier in this chat, call hand_to_desk(beyond_window).")
-    return ToolOutcome(out)
+        return alt, out
+    last = rules_slots.last_window_day(ctx.now, ctx.slot_cfg)
+    out["last_bookable_date"] = last.isoformat() if last else None
+    out["next"] = ("Tell them the last bookable day and ask for a day up to then. Only if they already "
+                   "insisted on a later day earlier in this chat, call hand_to_desk(beyond_window).")
+    return None, out
+
+
+def _staged_ref(stage: "Stage") -> dict[str, Any]:
+    out: dict[str, Any] = {"action": stage.action}
+    if stage.date is not None:
+        out.update(date=stage.date.isoformat(), weekday=stage.date.strftime("%A"), slot=stage.slot)
+    return out
+
+
+def _offer(ctx: ToolContext, stage: "Stage", extra: dict[str, Any] | None = None) -> ToolOutcome:
+    if ctx.staged == stage and ctx.last_bot_was_readback:
+        return ToolOutcome({"ok": True, "note": "already read back; if the customer agreed, call confirm"})
+    return ToolOutcome({"ok": True, "staged": _staged_ref(stage), **(extra or {}),
+                        "next": "The system now reads this back to the customer. Write nothing."}, stage)
+
+
+def stage_reattempt(ctx: ToolContext, args: dict[str, Any]) -> ToolOutcome:
+    req = _requested_slot(ctx, args)
+    if isinstance(req, ToolOutcome):
+        return req
+    chosen, info = _bookable(ctx, *req)
+    if chosen is None:
+        return ToolOutcome(info)
+    if info:
+        # Code offers the nearest bookable slot itself, as a read-back the customer must say yes to.
+        info["next"] = "The system offers this slot to the customer. Write nothing."
+        return ToolOutcome(info, Stage("reattempt", chosen.date, chosen.slot, offered_instead=True))
+    stage = Stage("reattempt", chosen.date, chosen.slot)
+    if ctx.staged == stage and ctx.last_bot_was_readback:
+        return ToolOutcome({"ok": True, "note": "already read back; if the customer agreed, call confirm"})
+    return ToolOutcome(
+        {"ok": True, "staged": {"date": chosen.date.isoformat(), "weekday": chosen.date.strftime("%A"),
+                                "slot": chosen.slot},
+         "next": "The system now reads this back to the customer. Write nothing."},
+        stage,
+    )
+
+
+def _slot_for(ctx: ToolContext, args: dict[str, Any], tool: str) -> tuple[rules_slots.Slot, bool] | ToolOutcome:
+    """The delivery slot for an address fix or a switch to prepaid: the one the customer named,
+    or else the earliest bookable one (PHASE_02 D5). Returns (slot, offered_instead)."""
+    has_day = args.get("day_offset") is not None or args.get("date") is not None
+    slot = args.get("slot")
+    if not has_day and slot is None:
+        # The model left the time out; if the customer named one in this message, use theirs.
+        named, said_slot = said_date(ctx), rules_slots.extract_slot(ctx.customer_text)
+        if named is not None:
+            args, has_day = {**args, "date": named.isoformat()}, True
+        if said_slot is not None:
+            args, slot = {**args, "slot": said_slot}, said_slot
+    valid = rules_slots.valid_slots(ctx.now + OFFER_MARGIN, ctx.slot_cfg)
+    if not has_day and slot is None:
+        if not valid:
+            return ToolOutcome({"ok": False, "problem": "no bookable slot in the window",
+                                "next": "Call hand_to_desk(out_of_scope)."})
+        return valid[0], False
+    if not has_day:
+        match = [s for s in valid if s.slot == slot]
+        return (match[0], False) if match else (valid[0], True) if valid else ToolOutcome(
+            {"ok": False, "problem": "no bookable slot in the window", "next": "Call hand_to_desk(out_of_scope)."})
+    if slot is None:
+        req = _requested_slot(ctx, {**args, "slot": rules_slots.SLOT_NAMES[0], "_tool": tool})
+        if isinstance(req, ToolOutcome):
+            return req
+        same_day = [s for s in valid if s.date == req[0]]
+        if same_day:
+            return same_day[0], False
+        chosen, info = _bookable(ctx, req[0], rules_slots.SLOT_NAMES[0])
+        return (chosen, True) if chosen is not None else ToolOutcome(info)
+    req = _requested_slot(ctx, {**args, "_tool": tool})
+    if isinstance(req, ToolOutcome):
+        return req
+    chosen, info = _bookable(ctx, *req)
+    return (chosen, bool(info)) if chosen is not None else ToolOutcome(info)
+
+
+_NO_LANDMARK = {"none", "no", "no landmark", "nil", "na", "n/a", "nothing", "nahi", "koi nahi", "kuch nahi",
+                "कोई नहीं", "नहीं", "இல்லை"}
+
+
+async def stage_address(ctx: ToolContext, args: dict[str, Any]) -> ToolOutcome:
+    landmark_arg = args.get("landmark")
+    no_landmark = isinstance(landmark_arg, str) and rules_address.clean_landmark(landmark_arg).casefold() in _NO_LANDMARK
+    draft = rules_address.check(args.get("line1"), "" if no_landmark else landmark_arg, args.get("pincode"),
+                                ctx.mask_map)
+    pin = draft.pincode
+    if draft.invented or pin.problem == rules_pincode.INVENTED:
+        fields = list(draft.invented) + (["pincode"] if pin.problem == rules_pincode.INVENTED else [])
+        return ToolOutcome({"ok": False, "problem": f"{', '.join(fields)}: numbers the customer never wrote",
+                            "next": "Pass the parts exactly as the customer wrote them, with their placeholders "
+                                    "(e.g. Flat [N1], [PIN1]). Never type digits yourself."})
+    if pin.problem == rules_pincode.AMBIGUOUS:
+        return ToolOutcome({"ok": False, "problem": "pass one pincode placeholder only: the one the customer means "
+                                                    "(usually the latest)"})
+    pin_safe = " ".join(pin.placeholders)
+    if pin.problem == rules_pincode.WRONG_LENGTH:
+        return ToolOutcome({"ok": False, "pincode_check": {"valid": False},
+                            "next": "The system asks the customer for the pincode again. Write nothing."},
+                           AskAgain("pincode_invalid", pin.value, pin_safe))
+    check: dict[str, Any] | None = None
+    if pin.ok:
+        answer = await ctx.pincode_lookup(pin.value) if ctx.pincode_lookup is not None else None
+        if answer is not None:
+            check = {"valid": bool(answer.valid), "serviceable": bool(answer.serviceable),
+                     "cached": bool(getattr(answer, "cached", False))}
+            if not answer.valid:
+                return ToolOutcome({"ok": False, "pincode_check": check,
+                                    "next": "The system asks the customer for the pincode again. Write nothing."},
+                                   AskAgain("pincode_invalid", pin.value, pin_safe))
+            if not answer.serviceable:
+                insisted = any(t.startswith("pincode_not_serviceable.") for t in ctx.earlier_templates)
+                if insisted:  # told once already: a second unserviceable pincode goes to the desk (D4)
+                    return ToolOutcome({"ok": False, "pincode_check": check,
+                                        "next": "The system hands this to the delivery team. Write nothing."},
+                                       Desk("not_serviceable", pincode=pin.value, pincode_safe=pin_safe))
+                return ToolOutcome({"ok": False, "pincode_check": check,
+                                    "next": "The system tells the customer and asks for another address. "
+                                            "Write nothing."},
+                                   AskAgain("pincode_not_serviceable", pin.value, pin_safe))
+    missing = [m for m in draft.missing if not (no_landmark and m == rules_address.LANDMARK)]
+    if missing:
+        out: dict[str, Any] = {"ok": False, "missing": missing,
+                               "next": "Ask the customer only for the missing part(s), in one short question. "
+                                       "Then call stage_address again with all the parts."}
+        if check is not None:
+            out["pincode_check"] = check
+        return ToolOutcome(out)
+    picked = _slot_for(ctx, args, "stage_address")
+    if isinstance(picked, ToolOutcome):
+        return picked
+    slot, offered = picked
+    real = draft.real(ctx.mask_map)
+    staged_address = StagedAddress(real["line1"], real["landmark"], pin.value, ctx.city or "",
+                                   draft.line1, draft.landmark, pin_safe)
+    stage = Stage("address", slot.date, slot.slot, offered, address=staged_address)
+    return _offer(ctx, stage, {"pincode_check": check} if check is not None else None)
+
+
+def stage_prepaid(ctx: ToolContext, args: dict[str, Any]) -> ToolOutcome:
+    picked = _slot_for(ctx, args, "stage_prepaid")
+    if isinstance(picked, ToolOutcome):
+        return picked
+    slot, offered = picked
+    return _offer(ctx, Stage("prepaid", slot.date, slot.slot, offered))
+
+
+def stage_rto(ctx: ToolContext, args: dict[str, Any]) -> ToolOutcome:
+    reason = args.get("reason") if args.get("reason") in RTO_REASONS else "other"
+    if ctx.staged is not None and ctx.staged.action == "rto" and ctx.last_bot_was_readback:
+        return ToolOutcome({"ok": True, "note": "already read back; if the customer agreed, call confirm"})
+    return _offer(ctx, Stage("rto", reason=reason))
 
 
 def confirm(ctx: ToolContext, args: dict[str, Any]) -> ToolOutcome:
     if ctx.staged is None:
-        return ToolOutcome({"ok": False, "problem": "nothing is staged: get a day and slot first"})
+        return ToolOutcome({"ok": False, "problem": "nothing is staged: stage the change first"})
     if not ctx.last_bot_was_readback:
         return ToolOutcome({"ok": False, "problem": "the customer has not seen the read-back yet; do not confirm"})
     return ToolOutcome({"ok": True, "next": "The system books it and tells the customer. Write nothing."},
@@ -256,6 +488,9 @@ def opt_out(ctx: ToolContext, args: dict[str, Any]) -> ToolOutcome:
 
 def hand_to_desk(ctx: ToolContext, args: dict[str, Any]) -> ToolOutcome:
     reason = args.get("reason")
+    if reason == "wants_return":  # Phase 1 sent these to the desk; now the return is written (stage_rto)
+        return ToolOutcome({"ok": False, "problem": "a customer who doesn't want the parcel is not a desk case",
+                            "next": "Call stage_rto now: the system reads the return back and asks for their yes."})
     if reason not in DESK_REASONS:
         reason = "unclear"
     if reason == "beyond_window" and ctx.earlier_customer_turns == 0:
@@ -270,15 +505,19 @@ def hand_to_desk(ctx: ToolContext, args: dict[str, Any]) -> ToolOutcome:
 
 EXECUTORS = {
     "stage_reattempt": stage_reattempt,
+    "stage_address": stage_address,
+    "stage_prepaid": stage_prepaid,
+    "stage_rto": stage_rto,
     "confirm": confirm,
     "opt_out": opt_out,
     "hand_to_desk": hand_to_desk,
 }
 
 
-def execute(ctx: ToolContext, name: str, args: dict[str, Any] | None) -> ToolOutcome:
+async def execute(ctx: ToolContext, name: str, args: dict[str, Any] | None) -> ToolOutcome:
     if name not in EXECUTORS:
         return ToolOutcome({"ok": False, "problem": f"unknown tool {name!r}"})
     if args is None:
         return ToolOutcome({"ok": False, "problem": "arguments must be a JSON object"})
-    return EXECUTORS[name](ctx, args)
+    out = EXECUTORS[name](ctx, {k: v for k, v in args.items() if not k.startswith("_")})
+    return await out if hasattr(out, "__await__") else out

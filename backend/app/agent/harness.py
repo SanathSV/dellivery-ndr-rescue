@@ -7,9 +7,10 @@
                             └─ problem ─► nudge the model, next round (max `max_rounds`)
 
 What the harness guarantees, whatever the model does:
-- A staged slot is always read back by a code template with real values (R7). The model's
-  own words next to a successful tool call are thrown away.
-- `confirm` only counts if a slot is staged and the read-back was the last bot message.
+- A staged change (slot, address, prepaid, return) is always read back by a code template with
+  real values (R7). The model's own words next to a successful tool call are thrown away.
+  Read-backs that hold the customer's digits (an address) keep a masked copy for the model.
+- `confirm` only counts if a change is staged and the read-back was the last bot message.
 - Model text that claims a booking ("rescheduled", "kar diya", "बुक हो गया") is never sent.
 - Model text that promises a refund or discount is replaced by the safe template (R4).
 - Customer text must arrive masked; unmasked digits raise before anything is sent (R3).
@@ -31,14 +32,14 @@ from typing import Any
 from app.agent import tools
 from app.agent.prompt import SYSTEM_PROMPT, Facts, context_message
 from app.agent.sarvam import Llm, LlmError, LlmReply, Prices, Usage
-from app.agent.tools import EFFECT_RANK, Confirm, Desk, Effect, OptOut, Stage
+from app.agent.tools import EFFECT_RANK, AskAgain, Confirm, Desk, Effect, OptOut, PincodeLookup, Stage
 from app.rules import slots as rules_slots
 from app.rules.claims import find_claims, find_self_confirmation
-from app.rules.masking import has_unmasked_digits, resolve_dates, unmask, unresolved_placeholders
+from app.rules.masking import PLACEHOLDER, has_unmasked_digits, resolve_dates, unmask, unresolved_placeholders
 from app.rules.optout import looks_like_opt_out
 from app.rules.promises import find_promises
 from app.rules.slots import SlotConfig
-from app.templates.messages import format_day, format_slot, render
+from app.templates.messages import format_address, format_day, format_slot, render
 
 log = logging.getLogger(__name__)
 
@@ -47,9 +48,15 @@ NUDGES = {
     "empty_reply": "Your reply was empty. Reply to the customer in one or two sentences, or call a tool.",
     "invented_placeholder": "Your reply contains a placeholder the customer never wrote. Rewrite it without it.",
     "false_claim": (
-        "Your reply says something is booked, scheduled, confirmed or done. Nothing has been booked and only "
-        "the system may say so. If the customer gave a day and a time, call stage_reattempt. If they agreed "
-        "to the read-back, call confirm. Otherwise ask one short question."
+        "Your reply says something is booked, scheduled, updated, sent, cancelled or done. Nothing has been "
+        "done and only the system may say so. If the customer gave a day and a time, call stage_reattempt; an "
+        "address, stage_address; wants to pay online, stage_prepaid; doesn't want the parcel, stage_rto. If "
+        "they agreed to the read-back, call confirm. Otherwise ask one short question."
+    ),
+    "missed_address": (
+        "The customer's message contains an address with a pincode. Call stage_address now with line1, "
+        "landmark and pincode exactly as they wrote them (placeholders included). The system checks the "
+        "pincode and tells you what is missing."
     ),
     "missed_stage": (
         "The customer's message names a day and a time of day. Call stage_reattempt now instead of replying. "
@@ -60,11 +67,42 @@ NUDGES = {
         "missing part differently, or call hand_to_desk(unclear)."
     ),
     "self_readback": (
-        "Do not ask the customer to confirm: the system does that. If you know both the day and the time of "
-        "day (from any of the customer's messages), call stage_reattempt now. Otherwise ask only for the "
-        "missing part."
+        "Do not ask the customer to confirm: the system does that. If you know what they want (a day and a "
+        "time, an address, paying online, or a return), call the matching stage tool now. Otherwise ask "
+        "only for the missing part."
     ),
 }
+
+
+# When the model loops (max_rounds), each playbook asks again in its own way.
+REPHRASE = {"ADDRESS_ISSUE": "rephrase_address", "COD_NOT_READY": "rephrase_cod",
+            "CUSTOMER_REFUSED": "rephrase_refused"}
+
+
+def _has_pincode(masked_text: str) -> bool:
+    return any(m.group(1) == "PIN" for m in PLACEHOLDER.finditer(masked_text))
+
+
+def readback(stage: Stage, lang: str, facts: Facts, slot_cfg: SlotConfig) -> Reply:
+    """The code read-back of a staged change (R7). An address read-back's model copy shows
+    placeholders and [CITY], never the customer's digits (CONV-05)."""
+    slot_text = format_slot(stage.date, stage.slot, lang, slot_cfg.hours) if stage.date and stage.slot else ""
+    if stage.action == "address" and stage.address is not None:
+        a = stage.address
+        real = format_address(a.line1, a.landmark, a.city, a.pincode, lang)
+        safe = format_address(a.line1_safe, a.landmark_safe, "[CITY]" if a.city else None, a.pincode_safe, lang)
+        r = render("readback.address", lang, brand=facts.brand, address_text=real, slot_text=slot_text)
+        return Reply(r.text, r.template_id,
+                     render("readback.address", lang, brand=facts.brand, address_text=safe, slot_text=slot_text).text)
+    if stage.action == "prepaid":
+        r = render("readback.prepaid", lang, brand=facts.brand, amount=facts.amount, slot_text=slot_text)
+        return Reply(r.text, r.template_id)
+    if stage.action == "rto":
+        r = render("readback.rto", lang, brand=facts.brand, item=facts.item)
+        return Reply(r.text, r.template_id)
+    kind = "readback.alternative" if stage.offered_instead else "readback.reattempt"
+    r = render(kind, lang, brand=facts.brand, slot_text=slot_text)
+    return Reply(r.text, r.template_id)
 
 
 @dataclass(frozen=True)
@@ -84,6 +122,9 @@ class TurnInput:
     mask_map: dict[str, str] = field(default_factory=dict)  # only to check placeholders and promises
     staged: Stage | None = None
     slot_cfg: SlotConfig = field(default_factory=lambda: rules_slots.DEFAULT)
+    city: str | None = None  # the NDR's city, for a new address; never sent to the model
+    pincode_lookup: PincodeLookup | None = None  # the TMS pincode check (engine); None = no check
+    ops_contact: str = "support@dellivery.example"  # shown in the polite close (abuse)
 
     @property
     def dates(self) -> dict:
@@ -101,6 +142,7 @@ class TurnInput:
 class Reply:
     text: str  # model text is masked (engine unmasks); template text is final
     template_id: str | None  # None = written by the model
+    safe_text: str | None = None  # a template's masked copy for the model, when the text holds customer digits
 
 
 @dataclass
@@ -151,7 +193,11 @@ class Agent:
         out = TurnResult(reply=None, effect=None)
         ctx = tools.ToolContext(now=inp.now, customer_text=inp.customer_text, dates=inp.dates, staged=inp.staged,
                                 last_bot_was_readback=inp.last_bot_was_readback, slot_cfg=inp.slot_cfg,
-                                earlier_customer_turns=sum(h.role == "customer" for h in inp.history))
+                                earlier_customer_turns=sum(h.role == "customer" for h in inp.history),
+                                mask_map=inp.mask_map, reason_code=inp.facts.reason_code, city=inp.city,
+                                pincode_lookup=inp.pincode_lookup,
+                                earlier_templates=tuple(h.template_id for h in inp.history
+                                                        if h.role == "bot" and h.template_id))
         for _ in range(self.max_rounds):
             try:
                 reply = await self.llm.chat(messages, tools.SCHEMAS)
@@ -164,7 +210,7 @@ class Agent:
             self._count(out, reply)
 
             if reply.tool_calls:
-                done = self._run_tools(reply, ctx, inp, out, messages)
+                done = await self._run_tools(reply, ctx, inp, out, messages)
                 if done:
                     return out
                 continue
@@ -181,8 +227,9 @@ class Agent:
                 out.effect = OptOut()
                 out.reply = self._template("optout_confirmed", inp)
                 return out
-            tried_stage = any(t["name"] == "stage_reattempt" for t in out.tool_log)
-            problem = self._text_problem(text, inp, tried_stage, out.guards)
+            tried_stage = any(t["name"].startswith("stage_") for t in out.tool_log)
+            tried_address = any(t["name"] == "stage_address" for t in out.tool_log)
+            problem = self._text_problem(text, inp, tried_stage, out.guards, tried_address)
             if problem == "promise":
                 out.guards.append("promise_blocked")
                 out.reply = self._template("promise_safe", inp)
@@ -198,14 +245,14 @@ class Agent:
         if inp.staged is not None and inp.last_bot_was_readback:
             out.reply = self._readback(inp.staged, inp)
         else:
-            out.reply = self._template("rephrase_slot", inp)
+            out.reply = self._template(REPHRASE.get(inp.facts.reason_code, "rephrase_slot"), inp)
         return out
 
-    def _run_tools(self, reply: LlmReply, ctx: tools.ToolContext, inp: TurnInput, out: TurnResult,
-                   messages: list[dict[str, Any]]) -> bool:
+    async def _run_tools(self, reply: LlmReply, ctx: tools.ToolContext, inp: TurnInput, out: TurnResult,
+                         messages: list[dict[str, Any]]) -> bool:
         results = []
         for tc in reply.tool_calls:
-            outcome = tools.execute(ctx, tc.name, tc.arguments)
+            outcome = await tools.execute(ctx, tc.name, tc.arguments)
             out.tool_log.append({"name": tc.name, "args": tc.arguments, "result": outcome.result})
             results.append((tc, outcome))
         effects = [o.effect for _, o in results if o.effect is not None]
@@ -222,7 +269,7 @@ class Agent:
         return False
 
     def _text_problem(self, text: str, inp: TurnInput, tried_stage: bool = False,
-                      guards: list[str] | None = None) -> str | None:
+                      guards: list[str] | None = None, tried_address: bool = False) -> str | None:
         guards = guards or []
         if not text:
             return "empty_reply"
@@ -250,6 +297,11 @@ class Agent:
             if (said_date is not None and said_slot is not None and not already_read_back
                     and "missed_stage" not in guards):
                 return "missed_stage"
+        # An address with a pincode, answered in text: nudge once to stage it (the code checks the pincode).
+        # Only where an address is being collected: elsewhere a pincode alone isn't a new address.
+        collecting = inp.facts.reason_code == "ADDRESS_ISSUE" or (inp.staged is not None and inp.staged.action == "address")
+        if collecting and not tried_address and "missed_address" not in guards and _has_pincode(inp.customer_text):
+            return "missed_address"
         return None
 
     # --- replies -----------------------------------------------------------------------
@@ -261,19 +313,29 @@ class Agent:
             return None  # the engine writes to the TMS, then sends "Booked" or the holding message
         if isinstance(effect, OptOut):
             return self._template("optout_confirmed", inp)
+        if isinstance(effect, AskAgain):
+            kind = "ask_pincode_again" if effect.kind == "pincode_invalid" else "pincode_not_serviceable"
+            return self._with_pincode(kind, inp, effect.pincode, effect.pincode_safe)
+        if isinstance(effect, Desk) and effect.reason == "abusive":
+            return self._template("close_polite", inp)  # no argument, the ops contact, no write
+        if isinstance(effect, Desk) and effect.reason == "not_serviceable" and effect.pincode:
+            return self._with_pincode("pincode_not_serviceable_desk", inp, effect.pincode, effect.pincode_safe or "")
         return self._template("desk_handoff", inp)
 
     def _readback(self, stage: Stage, inp: TurnInput) -> Reply:
-        kind = "readback.alternative" if stage.offered_instead else "readback.reattempt"
-        r = render(kind, inp.language, brand=inp.facts.brand,
-                   slot_text=format_slot(stage.date, stage.slot, inp.language, inp.slot_cfg.hours))
-        return Reply(r.text, r.template_id)
+        return readback(stage, inp.language, inp.facts, inp.slot_cfg)
+
+    def _with_pincode(self, message_type: str, inp: TurnInput, real: str, safe: str) -> Reply:
+        r = render(message_type, inp.language, pincode=real)
+        return Reply(r.text, r.template_id, render(message_type, inp.language, pincode=safe).text)
 
     def _template(self, message_type: str, inp: TurnInput) -> Reply:
         values: dict[str, object] = {}
-        if message_type == "rephrase_slot":
+        if message_type in ("rephrase_slot", "rephrase_cod", "rephrase_refused"):
             last = rules_slots.last_window_day(inp.now, inp.slot_cfg)
             values["last_day"] = format_day(last, inp.language) if last else ""
+        if message_type == "close_polite":
+            values.update(brand=inp.facts.brand, ops_contact=inp.ops_contact)
         r = render(message_type, inp.language, **values)
         return Reply(r.text, r.template_id)
 

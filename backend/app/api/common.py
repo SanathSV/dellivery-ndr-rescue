@@ -18,6 +18,7 @@ from app.engine.engine import ConversationNotFound, Engine
 from app.models import Conversation
 from app.tms.client import Outcome
 from app.tms.ndrs import upsert_ndr
+from app.tms.pincodes import PincodeService
 from app.tms.queue import JobQueue
 from app.tms.registry import TmsRegistry
 
@@ -35,6 +36,7 @@ class Services:
     queue: JobQueue
     engine: Engine | None  # None when no model is configured (SARVAM_API_KEY missing)
     own_key_id: int | None = None
+    pincodes: PincodeService | None = None
     test_tms: dict[str, Any] = field(default_factory=dict)  # test mode: conversation id -> its FakeTms
 
 

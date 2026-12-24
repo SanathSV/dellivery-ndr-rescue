@@ -26,6 +26,8 @@ ALLOWED: dict[str, set[str]] = {
     "app.tms.queue": {"app.clock", "app.models", "app.tms.client", "app.limiter"},
     "app.tms.registry": {"app.logs", "app.models", "app.tms.client"},
     "app.tms.ndrs": {"app.models"},
+    # pincode checks: the TMS client through the key's limiter, a cache; no business decisions
+    "app.tms.pincodes": {"app.clock", "app.limiter", "app.rules", "app.tms.client"},
     # agent: talks to Sarvam only. No TMS, no database (tools return effects instead).
     "app.agent": set(),
     "app.agent.sarvam": {"app.limiter"},
@@ -43,13 +45,14 @@ ALLOWED: dict[str, set[str]] = {
                           "app.rules", "app.tms.queue"},
     # api: HTTP adapters only. They call the engine; they never decide anything themselves.
     "app.api": set(),
-    "app.api.common": {"app.engine.engine", "app.models", "app.tms.client", "app.tms.ndrs", "app.tms.queue",
-                       "app.tms.registry"},
+    "app.api.common": {"app.engine.engine", "app.models", "app.tms.client", "app.tms.ndrs", "app.tms.pincodes",
+                       "app.tms.queue", "app.tms.registry"},
     "app.api.eval": {"app.api.common", "app.tms.registry"},
     "app.api.conversations": {"app.api.common"},
-    "app.api.test_mode": {"app.api.common", "app.clock", "app.models", "app.tms.fake", "app.tms.ndrs"},
+    "app.api.test_mode": {"app.api.common", "app.clock", "app.models", "app.tms.fake", "app.tms.ndrs",
+                          "app.tms.pincodes"},
     "app.main": {"app.agent.factory", "app.agent.harness", "app.api", "app.clock", "app.config", "app.db", "app.logs",
-                 "app.engine.engine", "app.tms.queue", "app.tms.registry"},
+                 "app.engine.engine", "app.tms.pincodes", "app.tms.queue", "app.tms.registry"},
 }
 
 

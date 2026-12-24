@@ -20,6 +20,7 @@ class FakeLlm:
     def __init__(self, *replies, delay_s: float = 0.0):
         self.replies = list(replies)
         self.requests: list[list[dict]] = []
+        self.tool_lists: list[list[dict]] = []
         self.delay_s = delay_s
 
     def add(self, *replies) -> None:
@@ -27,6 +28,7 @@ class FakeLlm:
 
     async def chat(self, messages, tools, tool_choice="auto"):
         self.requests.append(json.loads(json.dumps(messages)))
+        self.tool_lists.append(json.loads(json.dumps(tools)))
         if self.delay_s:
             await asyncio.sleep(self.delay_s)
         if not self.replies:

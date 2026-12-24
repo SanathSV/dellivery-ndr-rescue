@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from app.agent.harness import Agent
 from app.clock import FixedClock
+from app.engine.core import PHASE_1_REASONS
 from app.engine.engine import ConversationNotFound, Engine, EngineConfig, NdrNotFound
 from app.models import Conversation, Cost, Event, Job, Message, OptOut
 from app.tms.client import TmsClient
@@ -367,8 +368,9 @@ async def test_slow_write_gets_holding_then_booked_even_across_a_restart(make):
 # --- other reasons, persistence, locking, PII ----------------------------------------------------
 
 
-async def test_other_reasons_get_a_polite_handoff_and_no_write(make):
-    w = await make()  # the fake model has no replies: any call to it fails the test
+async def test_a_reason_switched_off_gets_a_polite_handoff_and_no_write(make):
+    # BOT_REASONS without ADDRESS_ISSUE; the fake model has no replies: any call to it fails the test
+    w = await make(config=EngineConfig(bot_reasons=PHASE_1_REASONS))
     cid, opener = await w.start(4)
     assert opener == []
     assert "desk_item_created" in await w.event_types(cid)

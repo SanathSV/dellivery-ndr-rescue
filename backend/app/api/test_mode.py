@@ -3,6 +3,10 @@
 Each test conversation gets its own in-memory fake TMS (own key, own queue worker) with
 "today" pinned, so a test runner can replay sample conversations on any weekday without
 touching the real sandbox, and then read exactly which TMS calls the bot made.
+
+Pincode checks are the one exception (PHASE_02 D7): the fake forwards them to the real TMS
+through our own key (read-only, cached, within that key's 26/min), so serviceability is the
+TMS's own list. Without our own key it uses an offline table.
 """
 
 from __future__ import annotations
@@ -18,8 +22,9 @@ from sqlalchemy import func, select
 from app.api.common import error, messages, services
 from app.clock import IST, FixedClock, to_ist
 from app.models import Conversation, Cost, Message
-from app.tms.fake import FakeTms
+from app.tms.fake import FakeTms, PincodeTable
 from app.tms.ndrs import upsert_ndr
+from app.tms.pincodes import ForwardedPincodes
 
 router = APIRouter(prefix="/api/test")
 
@@ -71,7 +76,9 @@ async def start(body: StartTest, request: Request) -> Any:
         "address": {"line1": "1, Test Road", "city": body.case.city, "pincode": "400001"},
         "items": [{"sku": "TEST", "name": body.case.item, "qty": 1}],
     }
-    fake = FakeTms(api_key=f"fake-{secrets.token_hex(8)}", clock=FixedClock(now))
+    pincodes = ForwardedPincodes(svc.pincodes, svc.own_key_id) \
+        if svc.pincodes is not None and svc.own_key_id is not None else PincodeTable()
+    fake = FakeTms(api_key=f"fake-{secrets.token_hex(8)}", clock=FixedClock(now), pincodes=pincodes)
     fake.add_ndr(ndr)
     key_id = await svc.registry.register(fake.api_key, "fake", label=f"test {tag}", transport=fake.transport())
     async with svc.sessionmaker() as s, s.begin():

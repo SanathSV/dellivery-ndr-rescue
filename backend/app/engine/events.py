@@ -15,7 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import Event
 
 # Keys that must never appear in event data (they would carry customer text or PII).
-FORBIDDEN_KEYS = frozenset({"text", "safe_text", "name", "customer_name", "phone", "address", "line1", "mask_map"})
+FORBIDDEN_KEYS = frozenset({"text", "safe_text", "name", "customer_name", "phone", "address", "line1", "landmark",
+                            "pincode", "payment_link", "mask_map"})
 
 
 def add(

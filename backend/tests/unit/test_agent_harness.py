@@ -55,9 +55,10 @@ async def test_reworded_opt_out_gets_the_confirmation_template():
     assert isinstance(r.effect, OptOut) and r.reply.template_id == "optout_confirmed.hinglish"
 
 
-async def test_abuse_goes_to_the_desk_politely():
+async def test_abuse_goes_to_the_desk_with_a_polite_close_and_the_ops_contact():
     r = await run(FakeLlm(said(None, call("hand_to_desk", reason="abusive"))), turn("you people are useless"))
-    assert r.effect == Desk("abusive") and r.reply.template_id == "desk_handoff.en"
+    assert r.effect == Desk("abusive") and r.reply.template_id == "close_polite.en"
+    assert "support@dellivery.example" in r.reply.text
 
 
 async def test_off_topic_text_reply_is_sent():

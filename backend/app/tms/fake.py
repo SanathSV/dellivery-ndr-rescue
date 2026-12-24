@@ -11,9 +11,18 @@ Mirrored semantics:
 - A re-attempt closes the NDR in the feed; an opt-out does not.
 - After an opt-out, every other write is refused: 409 OPTED_OUT (verified 23 Dec 2026).
   A second opt-out still succeeds.
+- Phase 2 (probed 24 Dec 2026, spec Appendix A):
+  - GET /v1/pincodes/{pin}: {pincode, valid, serviceable}; valid = exactly six digits; letters -> 404.
+    Serviceability comes from a pluggable source (`PincodeTable` offline, or forwarded to the real TMS).
+  - POST .../address {line1, landmark, city, pincode}: 422 BAD_PINCODE unless six digits, 422
+    NOT_SERVICEABLE if not served; else the address is echoed, status stays NDR, NDR stays open.
+  - POST .../payment-mode {mode: prepaid}: payment_mode PREPAID_PENDING + payment_link
+    https://pay.dellivery.example/<AWB>; status stays NDR, NDR stays open.
+  - POST .../rto {reason}: status RTO_CONFIRMED. The real TMS still accepts a re-attempt
+    afterwards (24 Dec), so the fake does too: blocking that is our job (TMS-10).
+  - Assumed, not probed: a payment mode other than "prepaid" -> 422 BAD_MODE; an RTO closes the NDR.
 
-Phase 1 endpoints: GET /v1/ndr, GET /v1/shipments/{awb}, POST .../reattempt, POST .../opt-out.
-Other endpoints raise NotImplementedError, so a missing feature fails loudly in tests.
+Endpoints not listed raise NotImplementedError, so a missing feature fails loudly in tests.
 
 Fault injection (EVAL-05), consumed in order by matching requests:
 - "500"      return 500, nothing applied
@@ -30,7 +39,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import unquote
 
 import httpx
@@ -41,6 +50,31 @@ FAULT_KINDS = {"500", "timeout", "lost", "429", "connect"}
 _SLOTS = {"morning", "afternoon", "evening"}
 _WRITE = re.compile(r"^/v1/shipments/(?P<awb>[^/]+)/(?P<action>[a-z-]+)$")
 _SHIPMENT = re.compile(r"^/v1/shipments/(?P<awb>[^/]+)$")
+_PINCODE = re.compile(r"^/v1/pincodes/(?P<pin>[^/]+)$")
+PAYMENT_LINK = "https://pay.dellivery.example/{awb}"
+
+
+class PincodeSource(Protocol):
+    async def lookup(self, pincode: str) -> dict[str, Any] | None:
+        """{pincode, valid, serviceable}, or None when the answer is unavailable (the fake answers 500)."""
+        ...
+
+
+class PincodeTable:
+    """Offline pincode answers for tests: valid = six digits; a few valid pincodes are not served.
+
+    The real list is the TMS's own (24 Dec: 999999, 000000, 012345, 123456, 100000 are valid but
+    not served; all nine gold pincodes are served). Test mode forwards to the real TMS instead.
+    """
+
+    NOT_SERVED = frozenset({"999999", "000000", "012345", "123456", "100000"})
+
+    def __init__(self, not_served: set[str] | frozenset[str] | None = None):
+        self.not_served = frozenset(not_served) if not_served is not None else self.NOT_SERVED
+
+    async def lookup(self, pincode: str) -> dict[str, Any] | None:
+        valid = len(pincode) == 6 and pincode.isascii() and pincode.isdigit()
+        return {"pincode": pincode, "valid": valid, "serviceable": valid and pincode not in self.not_served}
 
 
 @dataclass
@@ -75,6 +109,7 @@ class FakeTms:
     closed_weekdays: frozenset[int] = frozenset({6})
     # Days the courier can't deliver that our rules don't know about (holidays): they surface as BAD_DATE.
     closed_dates: set[date] = field(default_factory=set)
+    pincodes: PincodeSource = field(default_factory=PincodeTable)
 
     def __post_init__(self) -> None:
         self.feed: list[dict[str, Any]] = []  # NDRs in insertion order
@@ -123,9 +158,12 @@ class FakeTms:
     def writes(self) -> list[CallRecord]:
         return [c for c in self.calls if c.method == "POST"]
 
+    def timeline(self, awb: str) -> list[str]:
+        return [e["event"] for e in self.shipments[awb]["timeline"]]
+
     # --- request handling --------------------------------------------------------
 
-    def handler(self, request: httpx.Request) -> httpx.Response:
+    async def handler(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         try:
             body = json.loads(request.content) if request.content else None
@@ -155,7 +193,7 @@ class FakeTms:
             if fault.kind == "connect":
                 raise httpx.ConnectError("injected connect error", request=request)
 
-        response = self._route(request, path, body, record)
+        response = await self._route(request, path, body, record)
         if fault and fault.kind == "lost":
             raise httpx.ReadTimeout("injected: applied, response lost", request=request)
         record.status = response.status_code
@@ -167,15 +205,17 @@ class FakeTms:
                 return self.faults.pop(i)
         return None
 
-    def _route(self, request: httpx.Request, path: str, body: Any, record: CallRecord) -> httpx.Response:
+    async def _route(self, request: httpx.Request, path: str, body: Any, record: CallRecord) -> httpx.Response:
         if request.headers.get("Authorization") != f"Bearer {self.api_key}":
             return _error(401, "UNAUTHORIZED", "Missing or invalid API key")
         if request.method == "GET" and path == "/v1/ndr":
             return self._list_ndrs(request.url.params)
         if request.method == "GET" and (m := _SHIPMENT.match(path)):
             return self._get_shipment(unquote(m["awb"]))
+        if request.method == "GET" and (m := _PINCODE.match(path)):
+            return await self._get_pincode(unquote(m["pin"]))
         if request.method == "POST" and (m := _WRITE.match(path)):
-            return self._write(unquote(m["awb"]), m["action"], body or {}, record)
+            return await self._write(unquote(m["awb"]), m["action"], body or {}, record)
         raise NotImplementedError(f"fake TMS does not implement {request.method} {path}")
 
     # --- reads -------------------------------------------------------------------
@@ -201,9 +241,18 @@ class FakeTms:
         out = {k: v for k, v in s.items() if k != "payment_link" or v is not None}
         return httpx.Response(200, json=copy.deepcopy(out))
 
+    async def _get_pincode(self, pin: str) -> httpx.Response:
+        if not (pin.isascii() and pin.isdigit()):
+            return _error(404, "NOT_FOUND", "No such route")  # the sandbox's own answer for letters
+        answer = await self.pincodes.lookup(pin)
+        if answer is None:
+            return _error(500, "INTERNAL", "Upstream timeout")
+        return httpx.Response(200, json={"pincode": pin, "valid": bool(answer["valid"]),
+                                         "serviceable": bool(answer["serviceable"])})
+
     # --- writes ------------------------------------------------------------------
 
-    def _write(self, awb: str, action: str, body: dict[str, Any], record: CallRecord) -> httpx.Response:
+    async def _write(self, awb: str, action: str, body: dict[str, Any], record: CallRecord) -> httpx.Response:
         key = record.idempotency_key
         if key and key in self.idempotency:
             record.replayed = True
@@ -218,6 +267,12 @@ class FakeTms:
             response = self._reattempt(s, body)
         elif action == "opt-out":
             response = self._opt_out(s)
+        elif action == "address":
+            response = await self._address(s, body)
+        elif action == "payment-mode":
+            response = self._payment_mode(s, body)
+        elif action == "rto":
+            response = self._rto(s, body)
         else:
             raise NotImplementedError(f"fake TMS does not implement POST .../{action}")
         if key and 200 <= response.status_code < 300:
@@ -261,4 +316,36 @@ class FakeTms:
     def _opt_out(self, s: dict[str, Any]) -> httpx.Response:
         s["opted_out"] = True
         s["timeline"].append({"at": self.clock.now().isoformat(), "event": "OPTED_OUT", "detail": None})
+        return httpx.Response(200, json=self._write_view(s))
+
+    async def _address(self, s: dict[str, Any], body: dict[str, Any]) -> httpx.Response:
+        pincode = str(body.get("pincode") or "")
+        if not (len(pincode) == 6 and pincode.isascii() and pincode.isdigit()):
+            return _error(422, "BAD_PINCODE", "pincode must be 6 digits")
+        answer = await self.pincodes.lookup(pincode)
+        if answer is None:
+            return _error(500, "INTERNAL", "Upstream timeout")
+        if not answer["serviceable"]:
+            return _error(422, "NOT_SERVICEABLE", "We do not deliver to this pincode")
+        s["address"] = {"line1": body.get("line1"), "landmark": body.get("landmark"), "city": body.get("city"),
+                        "pincode": pincode}
+        s["timeline"].append({"at": self.clock.now().isoformat(), "event": "ADDRESS_UPDATED", "detail": pincode})
+        return httpx.Response(200, json=self._write_view(s))
+
+    def _payment_mode(self, s: dict[str, Any], body: dict[str, Any]) -> httpx.Response:
+        if body.get("mode") != "prepaid":
+            return _error(422, "BAD_MODE", "mode must be prepaid")
+        s["payment_mode"] = "PREPAID_PENDING"
+        s["payment_link"] = PAYMENT_LINK.format(awb=s["awb"])
+        s["timeline"].append({"at": self.clock.now().isoformat(), "event": "PAYMENT_LINK_SENT",
+                              "detail": s["payment_link"]})
+        return httpx.Response(200, json=self._write_view(s))
+
+    def _rto(self, s: dict[str, Any], body: dict[str, Any]) -> httpx.Response:
+        s["status"] = "RTO_CONFIRMED"
+        s["timeline"].append({"at": self.clock.now().isoformat(), "event": "RTO_CONFIRMED",
+                              "detail": body.get("reason")})
+        for n in self.feed:
+            if n["awb"] == s["awb"]:
+                self.closed.add(n["ndr_id"])
         return httpx.Response(200, json=self._write_view(s))

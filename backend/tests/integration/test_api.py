@@ -189,6 +189,29 @@ def test_test_mode_pins_today_and_records_the_tms_calls(db_url):
     assert calls[0]["idempotency_key"].endswith(":reattempt")
 
 
+def test_test_mode_checks_pincodes_with_the_real_tms_through_our_key(db_url):
+    """PHASE_02 D7: each test conversation's fake TMS forwards pincode reads (only those) to the
+    TMS behind our own key, cached; writes and dates stay in the fake."""
+    from app.tms.fake import PincodeTable
+    ours = FakeTms(api_key=OUR_KEY, clock=FixedClock(NOW), pincodes=PincodeTable(not_served={"560038"}))
+    stage = said(None, call("stage_address", line1="Flat [N1], Sector [N2]", landmark="SBI ATM", pincode="[PIN1]"))
+    llm = FakeLlm(stage, stage)
+    case = {"case": {"reason_code": "ADDRESS_ISSUE", "city": "Bengaluru"}}
+    text = "Flat 302, Sector 21, near SBI ATM, 560038"
+    with make_client(db_url, ours, llm, eval_on=False, test_on=True) as c:
+        replies = []
+        for _ in range(2):
+            cid = c.post("/api/test/conversations", json=case).json()["conversation_id"]
+            replies.append(c.post(f"/api/conversations/{cid}/messages", json={"text": text}).json())
+            summary = c.get(f"/api/test/conversations/{cid}").json()
+            assert summary["messages"][-1]["template_id"] == "pincode_not_serviceable.en"
+            assert c.get(f"/api/test/conversations/{cid}/tms-calls").json()["calls"][0]["path"] == \
+                "/v1/pincodes/560038"
+    assert "560038" in replies[0]["messages"][0]["text"]
+    # our TMS was asked once (the second conversation was answered from the cache), and never written to
+    assert [(x.method, x.path) for x in ours.calls] == [("GET", "/v1/pincodes/560038")]
+
+
 def test_test_mode_rejects_a_bad_today(db_url):
     with make_client(db_url, judge_tms(), FakeLlm(), eval_on=False, test_on=True) as c:
         r = c.post("/api/test/conversations", json={"case": {"today": "next week"}})

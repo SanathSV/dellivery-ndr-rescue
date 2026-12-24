@@ -52,6 +52,16 @@ class Settings(BaseSettings):
     # Shown to the customer in the polite close (abuse, PHASE_02 D8). No real contact exists yet
     # (24 Dec 2026); `.example` matches the sandbox's own payment-link domain. Replace in .env.
     ops_contact: str = "support@dellivery.example"
+    # Pincode answers from the TMS are cached this long per (TMS key, pincode); 0 = no cache.
+    # A stale "serviceable" is caught by the address write itself (PHASE_02 D2). Production: 600.
+    pincode_cache_ttl_s: float = 3600.0
+    # NDR reasons the bot handles (comma-separated). A reason left out gets the polite hand-off
+    # to the desk on the customer's first message: an off switch per playbook (PHASE_02 D9).
+    bot_reasons: str = "CUSTOMER_NOT_REACHABLE,FUTURE_DELIVERY_REQUESTED,ADDRESS_ISSUE,COD_NOT_READY,CUSTOMER_REFUSED"
+
+    @property
+    def bot_reason_list(self) -> tuple[str, ...]:
+        return tuple(r.strip().upper() for r in self.bot_reasons.split(",") if r.strip())
 
     eval_hooks_enabled: bool = False
     test_mode_enabled: bool = False

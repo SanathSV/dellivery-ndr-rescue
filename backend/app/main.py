@@ -1,6 +1,7 @@
 """FastAPI application factory.
 
-Startup wires one of each: TMS key registry → job queue (one worker per key) → engine.
+Startup wires one of each: TMS key registry → job queue (one worker per key) → pincode
+checks (through each key's limiter, cached) → engine.
 Routers: the internal turn endpoint is always on; eval hooks and test mode are mounted
 only when their env flag is set (otherwise their paths are 404).
 """
@@ -23,6 +24,7 @@ from app.clock import Clock
 from app.config import Settings, get_settings
 from app.db import make_engine, make_sessionmaker
 from app.engine.engine import Engine, EngineConfig
+from app.tms.pincodes import PincodeService
 from app.tms.queue import JobQueue
 from app.tms.registry import TmsRegistry
 
@@ -46,12 +48,14 @@ def create_app(settings: Settings | None = None, *, agent: Agent | None = None,
         app.state.sessionmaker = sm
         registry = TmsRegistry(sm, settings.tms_base_url, settings.tms_http_timeout_s, transport=tms_transport)
         queue = JobQueue(sm, client_for=registry.client_for)
+        pincodes = PincodeService(registry.client_for, queue.limiter, ttl_s=settings.pincode_cache_ttl_s)
         model = agent
         if model is None and settings.sarvam_api_key and settings.sarvam_api_key.get_secret_value().strip():
             model = make_agent(make_sarvam(settings), settings)
-        engine = Engine(sm, queue, model, EngineConfig(turn_timeout_s=settings.turn_timeout_s), clock=clock) \
-            if model is not None else None
-        svc = Services(sm, registry, queue, engine)
+        config = EngineConfig(turn_timeout_s=settings.turn_timeout_s, bot_reasons=settings.bot_reason_list,
+                              ops_contact=settings.ops_contact)
+        engine = Engine(sm, queue, model, config, clock=clock, pincodes=pincodes) if model is not None else None
+        svc = Services(sm, registry, queue, engine, pincodes=pincodes)
         app.state.services = svc
         try:
             await registry.load()

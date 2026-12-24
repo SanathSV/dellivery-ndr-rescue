@@ -1,4 +1,4 @@
-"""Per-key TMS job queue (TMS-02..07, Phase 1 scope).
+"""Per-key TMS job queue (TMS-02..09).
 
 Every TMS write is a row in `jobs`. One worker per TMS key sends jobs one at a time,
 in priority order, through the key's rate limiter.
@@ -18,6 +18,9 @@ Rules this module guarantees (the engine does not have to remember them):
 - 4xx (422, 409 OPTED_OUT, ...): never retried; the job fails with the code in `result`.
 - Every 2xx is checked against the request; a mismatch fails the job (`tms_mismatch`).
 - An NDR's opt-out waits for that NDR's unfinished confirmed write (decision A).
+- Chains (TMS-09): an address or payment-mode write comes first, the re-attempt `depends_on` it.
+  If the parent fails, its waiting dependents are cancelled and never sent, except an opt-out,
+  which always goes out (decision A only delays it).
 
 Business decisions (desk items, BAD_DATE -> next working day, customer messages) are
 made by the caller, via `wait_for()` or an `on_finished` callback.
@@ -51,7 +54,8 @@ P3_VERIFY = 3
 
 TERMINAL = ("done", "failed", "cancelled")
 ACTIVE = ("queued", "sending", "verifying")
-WRITE_ACTIONS = ("reattempt", "opt-out")
+WRITE_ACTIONS = ("reattempt", "opt-out", "address", "payment-mode", "rto")
+_ADDRESS_FIELDS = ("line1", "landmark", "city", "pincode")
 
 
 @dataclass(frozen=True)
@@ -103,15 +107,25 @@ def idempotency_key(ndr_id: str, action: str) -> str:
     return f"{ndr_id}:{action}"
 
 
-def matches_request(action: str, request: dict[str, Any] | None, data: Any) -> bool:
-    """TMS-07: does a write response (or a later shipment read) show the requested change?"""
+def matches_request(action: str, request: dict[str, Any] | None, data: Any, verifying: bool = False) -> bool:
+    """TMS-07: does a write response (or, with `verifying`, a later shipment read) show the requested change?
+
+    A payment-mode response must carry the payment link (the customer needs it). A shipment read
+    only has to show PREPAID_PENDING: we have not checked that it lists the link."""
     if not isinstance(data, dict):
         return False
+    request = request or {}
     if action == "reattempt":
-        request = request or {}
         return data.get("next_attempt") == {"date": request.get("date"), "slot": request.get("slot")}
     if action == "opt-out":
         return data.get("opted_out") is True
+    if action == "address":
+        echoed = data.get("address")
+        return isinstance(echoed, dict) and all(echoed.get(k) == request.get(k) for k in _ADDRESS_FIELDS)
+    if action == "payment-mode":
+        return data.get("payment_mode") == "PREPAID_PENDING" and (verifying or bool(data.get("payment_link")))
+    if action == "rto":
+        return data.get("status") == "RTO_CONFIRMED"
     raise ValueError(f"no verification rule for {action!r}")
 
 
@@ -121,7 +135,7 @@ def _summary(result: TmsResult) -> dict[str, Any]:
     if result.code:
         out["code"] = result.code
     if isinstance(result.data, dict):
-        for k in ("status", "next_attempt", "opted_out"):
+        for k in ("status", "next_attempt", "opted_out", "payment_mode"):
             if k in result.data:
                 out[f"tms_{k}"] = result.data[k]
     return out
@@ -167,14 +181,19 @@ class JobQueue:
         ndr_pk: int | None = None,
         conversation_id: str | None = None,
         payload: dict[str, Any] | None = None,
+        depends_on: int | None = None,
     ) -> int:
-        """Create the write job (or return the existing one with the same key). Returns its id."""
+        """Create the write job (or return the existing one with the same key). Returns its id.
+
+        `depends_on`: the job waits until that one has finished; if it failed, this one is
+        cancelled (TMS-09). An opt-out finds its own parent (decision A) and ignores this."""
         if action not in WRITE_ACTIONS:
-            raise ValueError(f"unsupported write action {action!r} in Phase 1")
+            raise ValueError(f"unsupported write action {action!r}")
         key = idempotency_key(ndr_id, action)
         priority = P0_OPT_OUT if action == "opt-out" else P1_WRITE
         async with self._sm() as s, s.begin():
-            depends_on = None
+            if action == "opt-out":
+                depends_on = None
             if action == "opt-out" and ndr_pk is not None:
                 # Decision A: the booking the customer already confirmed lands first.
                 depends_on = await s.scalar(
@@ -381,6 +400,15 @@ class JobQueue:
             )
         if job.action == "opt-out":
             return await client.opt_out(job.awb, idempotency_key=job.idempotency_key or "")
+        if job.action == "address":
+            return await client.update_address(job.awb, p["line1"], p.get("landmark"), p["city"], p["pincode"],
+                                               idempotency_key=job.idempotency_key or "")
+        if job.action == "payment-mode":
+            return await client.set_payment_mode(job.awb, p.get("mode", "prepaid"),
+                                                 idempotency_key=job.idempotency_key or "")
+        if job.action == "rto":
+            return await client.rto(job.awb, p.get("reason") or "customer_refused",
+                                    idempotency_key=job.idempotency_key or "")
         raise ValueError(f"cannot send job kind={job.kind} action={job.action}")
 
     # --- outcomes ------------------------------------------------------------------
@@ -432,7 +460,7 @@ class JobQueue:
         if result.outcome is Outcome.OK:
             await self._finish(vjob.id, "done", result, None, "tms_response")
             parent = await self.get(parent_id)
-            present = matches_request(parent.action, parent.payload, result.data)
+            present = matches_request(parent.action, parent.payload, result.data, verifying=True)
             await self._finish(parent_id, "done" if present else "failed", result,
                                None if present else "write_failed", "tms_verified",
                                extra={"change_present": present})
@@ -481,16 +509,39 @@ class JobQueue:
                               {"job_id": row.id, "job_status": status, "error": error,
                                **(extra or {}), **_summary(result)}))
             view = JobView.of(row)
-        if view.finished:
-            done = self._done.pop(job_id, None)
+            cancelled = await self._cancel_dependents(s, row) if status in ("failed", "cancelled") else []
+        for v in [view, *cancelled]:
+            if not v.finished:
+                continue
+            done = self._done.pop(v.id, None)
             if done:
                 done.set()
-            self._kick(view.tms_key_id)  # a dependent job may now be free to run
             for cb in list(self.on_finished):
                 try:
-                    await cb(view)
+                    await cb(v)
                 except Exception:
-                    log.exception("on_finished callback failed for job %s", job_id)
+                    log.exception("on_finished callback failed for job %s", v.id)
+        if view.finished:
+            self._kick(view.tms_key_id)  # a dependent job may now be free to run
+
+    async def _cancel_dependents(self, s: AsyncSession, parent: Job) -> list[JobView]:
+        """TMS-09: the re-attempt after a failed address / payment-mode write is never sent.
+
+        Opt-outs are not cancelled: they only wait (decision A). Cancelling cascades down the chain."""
+        out: list[JobView] = []
+        todo = [parent]
+        while todo:
+            p = todo.pop()
+            rows = (await s.scalars(select(Job).where(Job.depends_on == p.id, Job.status == "queued",
+                                                      Job.action != "opt-out").with_for_update())).all()
+            for row in rows:
+                row.status, row.last_error = "cancelled", "parent_failed"
+                row.result = {"parent_id": p.id, "parent_status": p.status, "parent_error": p.last_error}
+                s.add(self._event(row.ndr_pk, row.conversation_id, "job_cancelled",
+                                  {"job_id": row.id, "parent_id": p.id, "reason": "parent_failed"}))
+                out.append(JobView.of(row))
+                todo.append(row)
+        return out
 
     def _event(self, ndr_pk: int | None, conversation_id: str | None, type_: str,
                data: dict[str, Any]) -> Event:

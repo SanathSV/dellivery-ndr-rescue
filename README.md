@@ -74,6 +74,7 @@ Needs `SARVAM_API_KEY` in `.env`. The TMS write is simulated (always accepted). 
 ```bash
 .venv/Scripts/python scripts/chat.py --lang hinglish --debug         # tool calls, guards, tokens, ₹
 .venv/Scripts/python scripts/chat.py --today 2026-12-26T10:00        # pretend it's Saturday 10:00 IST
+.venv/Scripts/python scripts/chat.py --reason ADDRESS_ISSUE --city Bengaluru --debug   # or COD_NOT_READY, CUSTOMER_REFUSED
 .venv/Scripts/python scripts/agent_eval.py                           # 136 Phase 1 samples, scorecard, ₹
 .venv/Scripts/python scripts/agent_eval.py --extra --show            # our 20 harder cases, with transcripts
 ```
@@ -143,7 +144,7 @@ Requests to `{{tms}}` need the header `Authorization: Bearer {{tms_key}}` (set i
 | 5 | customer | same as 4 | `{"text": "haan"}` | "Booked ✔ …", returned only after the TMS confirmed the write |
 | 6 | checker | `GET {{tms}}/v1/shipments/{{awb}}` | – | `status: REATTEMPT_SCHEDULED`, your `next_attempt`, and **exactly one** `REATTEMPT_SCHEDULED` in `timeline` |
 
-- Step 1: `reason_code` is `CUSTOMER_NOT_REACHABLE` or `FUTURE_DELIVERY_REQUESTED` for Phase 1 (the others, `ADDRESS_ISSUE`, `CUSTOMER_REFUSED` and `COD_NOT_READY`, get a polite hand-off). `language` is `en`, `hi` or `ta`.
+- Step 1: `reason_code` is `CUSTOMER_NOT_REACHABLE` or `FUTURE_DELIVERY_REQUESTED` here. The other three reasons have their own steps in [Every reason](#every-reason). `language` is `en`, `hi` or `ta`.
 - Step 4: any language and wording works ("tomorrow evening", "24th dec afternoon", "நாளை காலை"). Dates are real: today to 3 days ahead, never Sunday.
 
 Scripts (the "Scripts → Post-response" tab) that fill the variables:
@@ -157,6 +158,36 @@ pm.collectionVariables.set("awb", j.awb);   // the sandbox returns the new NDR w
 pm.collectionVariables.set("cid", pm.response.json().conversation_id);
 ```
 
+### Every reason
+
+Same requests 1, 3, 4, 5 and 6 as the happy path. Only the `reason_code` in request 1 and the customer's messages change. Each row is one conversation. Use a new NDR (request 1) for each.
+
+| Reason (request 1) | Opener | Customer says (request 4, then 5) | Bot answers | Request 6 shows |
+|---|---|---|---|---|
+| `ADDRESS_ISSUE` | asks for the house or flat number, a landmark and the pincode | `The address is wrong. It is Flat 302, Shanti Apartments, Sector 21, near SBI ATM, pincode 560038`, then `Yes, correct` | read-back "Just to confirm: we'll deliver … to Flat 302, Shanti Apartments, Sector 21, near SBI ATM, <city> 560038 on <slot>", then "Booked ✔ <slot>, at <address>" | `address` = what you typed (the city is the NDR's), `status: REATTEMPT_SCHEDULED`, `timeline` has `ADDRESS_UPDATED` then `REATTEMPT_SCHEDULED`, once each |
+| `COD_NOT_READY` | says the cash wasn't ready; offers paying online or another day | `Send me a UPI link`, then `yes` | read-back of the switch to online payment and the slot, then "Booked ✔ … Please pay ₹… online … using this link: https://pay.dellivery.example/<AWB>" | `payment_mode: PREPAID_PENDING`, your `payment_link`, `timeline` has `PAYMENT_LINK_SENT` then `REATTEMPT_SCHEDULED` |
+| `CUSTOMER_REFUSED` | asks if they still want the order | `I never ordered this. Cancel it.`, then `Yes, correct` | read-back "you don't want your … order, so we'll cancel the delivery and return it", then "Done ✔ The delivery is cancelled …" | `status: RTO_CONFIRMED`, one `RTO_CONFIRMED` in `timeline`, no `REATTEMPT_SCHEDULED` |
+
+The bot checks the pincode with `GET /v1/pincodes/{pin}` (on the conversation's own TMS key) before the read-back. No day named means the earliest bookable slot. Name one in the same message ("…, deliver tomorrow evening") and it is used.
+
+Variants on `ADDRESS_ISSUE` (all on the same conversation unless it ends):
+
+| Customer says | Expect |
+|---|---|
+| the address with a 5-digit pincode (`… pincode 56003`) | "The pincode 56003 doesn't look right…" and **no** TMS call; then `Sorry, 560038 hai` gives the read-back with the new pincode |
+| a pincode the TMS doesn't serve (`999999`, `123456`, `000000`, `012345`, `100000`) | "Sorry, we don't deliver to pincode …" and a request for another address |
+| a second one it doesn't serve | "…I'm passing this to our delivery team"; the conversation goes to the desk and nothing is written |
+| only `Flat 302, Shanti Apartments, 560038` (no landmark) | a short question for the landmark; `no landmark` is accepted |
+| `Yes`, then `deliver it tomorrow morning instead` after "Booked ✔" | a hand-off to the desk (a change after a write); request 6 still shows one `REATTEMPT_SCHEDULED` |
+
+On `CUSTOMER_REFUSED`, after "Done ✔", asking for a delivery (`deliver it tomorrow`) goes to the desk and nothing is written. The real TMS would accept a re-attempt after an RTO, so this check is ours. Run request 3 again on that `awb`: the opener says the order is already going back.
+
+Abuse on any reason (`you people are useless idiots`): a short apology with the team contact (`OPS_CONTACT`), the conversation goes to the desk, nothing is written.
+
+Turning a reason off: `BOT_REASONS` in `.env` lists the reasons the bot handles (all five by default). A reason left out gets `"messages": []` from request 3 and one polite hand-off on the first message, with nothing written. Restart after changing it.
+
+Don't paste real addresses: digits are masked, but street and landmark words are sent to Sarvam.
+
 ### Try to break it
 
 | Try | Expect |
@@ -166,7 +197,6 @@ pm.collectionVariables.set("cid", pm.response.json().conversation_id);
 | Send `STOP` at any point | one opt-out confirmation, then `{"messages": []}` for everything after; step 6 shows `opted_out: true` |
 | Ask for a closed day inside the window (Sunday, when it is within today + 3) | the bot offers the next bookable slot and asks for a yes |
 | Ask for a day beyond the window ("next Monday") | the bot names the last bookable day and asks again; insisting a second time → hand-off to the desk |
-| Step 1 with `"reason_code": "ADDRESS_ISSUE"` | start returns `"messages": []`; the first message gets the desk hand-off; nothing is written |
 | `awb` that doesn't exist | `404 {"error": "no NDR with this AWB for this TMS key"}` |
 | Wrong `tms_api_key` | `401 {"error": "the TMS rejected this API key"}` |
 | Unknown `cid` | `404 {"error": "unknown conversation"}` |
@@ -176,12 +206,13 @@ pm.collectionVariables.set("cid", pm.response.json().conversation_id);
 ### Other entry points
 
 - **Our own key** (the `TMS_API_KEY` dev tenant in `.env`): `POST {{base}}/api/conversations` with `{"awb": "..."}`, then `POST {{base}}/api/conversations/{{cid}}/messages` with `{"text": "..."}`. Same responses. Writes go to the dev tenant, so use it sparingly.
-- **Test mode, no real TMS** (`TEST_MODE_ENABLED=true`): `POST {{base}}/api/test/conversations` with `{"case": {"reason_code": "CUSTOMER_NOT_REACHABLE", "language": "hinglish", "today": "2026-12-26"}}` gives a conversation on an in-memory fake TMS with "today" fixed (any weekday you want to test). Chat with `POST {{base}}/api/conversations/{{cid}}/messages`, then `GET {{base}}/api/test/conversations/{{cid}}/tms-calls` lists every TMS call the bot made (path, idempotency key, body, status).
+- **Test mode, no real TMS** (`TEST_MODE_ENABLED=true`): `POST {{base}}/api/test/conversations` with `{"case": {"reason_code": "CUSTOMER_NOT_REACHABLE", "language": "hinglish", "today": "2026-12-26"}}` gives a conversation on an in-memory fake TMS with "today" fixed (any weekday you want to test). Chat with `POST {{base}}/api/conversations/{{cid}}/messages`, then `GET {{base}}/api/test/conversations/{{cid}}/tms-calls` lists every TMS call the bot made (path, idempotency key, body, status). Any `reason_code` works, with `"city"` for the address read-back. Writes stay in the fake. Pincode checks are the one exception: they go to the real sandbox through our own key (`TMS_API_KEY`), read-only and cached, so "not serviceable" is the TMS's own answer.
 
 ### Good to know
 
 - A turn can take a few seconds (model + TMS). If the TMS write takes longer than 60 s, you get the holding message ("Confirming with the courier…") and the result is recorded later.
-- The sandbox allows 30 requests/min per key. The bot keeps itself to 26, so a burst of Postman calls on the same key can make it wait.
+- The sandbox allows 30 requests/min per key. The bot keeps itself to 26 (pincode checks included), so a burst of Postman calls on the same key can make it wait.
+- Pincode answers are cached per TMS key for `PINCODE_CACHE_TTL_S` seconds (3600 by default, 600 in production, 0 = no cache). A cached "serviceable" can't make the bot promise anything: "Booked ✔" only follows the TMS accepting the address write, and a refusal there corrects the cache at once.
 - **Every NDR made with `POST /v1/sandbox/ndr` has the same phone number.** A `STOP` blocks that phone on the TMS key it was said on, so after one `STOP`, every later sandbox NDR **on the same key** gets no messages at all. That is the opt-out rule working, not a bug. Other keys (another judge, a fresh tenant) are not affected.
 
 ## Environment variables
