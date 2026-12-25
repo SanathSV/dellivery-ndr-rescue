@@ -6,7 +6,7 @@
 |---|---|---|
 | **Home** (start here) | https://india-ai-open.web.app | Links to both pages |
 | Customer chat | https://india-ai-open.web.app/chat | Enter the AWB and the last 4 digits of the phone (the desk's **+ Test NDR** gives you both) |
-| Desk console | https://india-ai-open.web.app/desk | Any name and the desk password (ask the team) |
+| Desk console | https://india-ai-open.web.app/desk | Any name and the desk password (India26) |
 | API and eval hooks | https://40-192-20-69.sslip.io | `POST /api/eval/conversations`, `POST /api/eval/conversations/{id}/messages` |
 
 An AI agent that reads failed cash-on-delivery attempts (NDRs) from the Dellivery TMS, chats with each customer in English, Hindi, Hinglish or Tamil (and Telugu or Kannada when the customer writes in them or asks), books the fix they confirm (a new slot, an address fix, paying online, or a return) and writes it back to the TMS idempotently under its rate limit. A desk console shows every conversation live and lets an agent take over.
