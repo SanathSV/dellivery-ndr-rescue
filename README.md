@@ -1,13 +1,49 @@
 # Dellivery NDR rescue agent
 
-An AI agent that reads failed cash-on-delivery attempts (NDRs) from the Dellivery TMS, chats with each customer in English, Hindi, Hinglish or Tamil, books a fix they confirm (a new slot first), and writes it back to the TMS idempotently under the 30 requests/min limit.
+An AI agent that reads failed cash-on-delivery attempts (NDRs) from the Dellivery TMS, chats with each customer in English, Hindi, Hinglish or Tamil, books the fix they confirm (a new slot, an address fix, paying online, or a return) and writes it back to the TMS idempotently under its rate limit. A desk console shows every conversation live and lets an agent take over.
 
-- Requirements: [`PRODUCT_FEATURES.md`](PRODUCT_FEATURES.md)
-- Discovery note (M1): [`docs/discovery.md`](docs/discovery.md)
-- Roadmap: [`docs/PHASES.md`](docs/PHASES.md) · current plan: [`docs/plans/PHASE_01.md`](docs/plans/PHASE_01.md)
-- Status and handover: [`PROGRESS.md`](PROGRESS.md)
+**Live**
 
-> **Status:** Phase 1: every task done, waiting for sign-off. Built and tested: database, slot rules, masking, STOP, language, templates, TMS client, fake TMS, the rate-limited TMS job queue, the Sarvam agent, the conversation engine (state in Postgres, confirmed bookings written through the queue) and the HTTP endpoints: eval hooks, internal turn endpoint, test mode. Also done: log masking (T12), the model test over HTTP (T13: 142/142 with real Sarvam, ₹0.0018 per conversation) and the judge rehearsal on the real sandbox (T14: 8/8, one booking each). Deployed at https://40-192-20-69.sslip.io. Next: Phase 2, all five NDR reasons (see `GAME_PLAN.md`).
+| | |
+|---|---|
+| Customer chat | https://india-ai-open.web.app/chat (the AWB and the last 4 digits of the phone) |
+| Desk console | https://india-ai-open.web.app/desk (any name and the desk password, ask the team) |
+| API and eval hooks | https://40-192-20-69.sslip.io: `POST /api/eval/conversations`, `POST /api/eval/conversations/{id}/messages` |
+
+**Docs:** requirements [`PRODUCT_FEATURES.md`](PRODUCT_FEATURES.md) · discovery note (M1) [`docs/discovery.md`](docs/discovery.md) · roadmap [`docs/PHASES.md`](docs/PHASES.md) and phase plans in [`docs/plans/`](docs/plans/) · deploy runbook [`docs/DEPLOY.md`](docs/DEPLOY.md) · walkthrough notes [`docs/WALKTHROUGH.md`](docs/WALKTHROUGH.md) · status [`PROGRESS.md`](PROGRESS.md)
+
+> **Status (25 Dec 2026):** Phases 1–4 built and deployed: all five NDR reasons in four languages; the TMS client (retries with backoff, rate limit, pagination, idempotent writes checked against the shipment); one reminder after silence, then the desk; the web chat and the desk console (live list, timeline, takeover, desk bookings, metrics, per-brand high-value threshold and prepaid switch). 1,142 automated tests. Not built: outbound voice calls (bonus) and a settings page (settings are environment variables).
+
+## Architecture
+
+```
+ TMS (ours or a judge's) --poll every 60 s--> intake --> Postgres (single source of truth)
+                                                           ^
+ Customer chat (Firebase) --HTTPS + WebSocket-->  engine --+   per-conversation lock, STOP first,
+ Graders (eval hooks)     --HTTPS------------->     |          read-back before every write
+                                                    v
+                                      agent: Sarvam, masked text in, tool calls out
+                                                    |
+                                      TMS write queue, one per key: priority, rate limit,
+                                      one idempotency key per NDR and action, every 200 verified
+                                                    v
+                                                   TMS
+ Desk console (Firebase) --HTTPS + WebSocket--> desk API: list, takeover, bookings through the same queue
+```
+
+- **Code decides, the model talks.** The model only chooses tools (stage a re-attempt, an address, prepaid, a return; confirm; opt out; hand to the desk). Code checks dates, slots and pincodes, writes every fixed message (openers, read-backs, "booked", payment link) from templates in four languages, and blocks any reply that promises a refund or discount.
+- **Nothing is written without a yes.** A staged change is read back; only the customer's yes queues the TMS write.
+- **Personal data stays home.** Names, phones and stored addresses never go to Sarvam; every number a customer types becomes a placeholder such as `[PIN1]`; logs are masked.
+- **STOP** is matched in code before anything else and recorded per TMS key.
+- **One server process** (FastAPI, one worker) behind Caddy on EC2, with Postgres in Docker. The pages are static files on Firebase Hosting.
+
+**Known limits**
+- About 30–40 customer messages a minute: Sarvam calls are capped at `SARVAM_RATE_PER_MIN` (50); bursts wait in line. More needs a higher Sarvam limit.
+- One server process: to run several, the conversation lock and live updates must move into Postgres (advisory locks, LISTEN/NOTIFY).
+- Street names and numbers written as words ("five six zero ...") still reach Sarvam unmasked.
+- Hindi and Tamil wording awaits a native speaker's review. Other languages get a polite "English, Hindi or Tamil" reply.
+- Every sandbox test NDR has the same phone, so a STOP in one test chat silences later test NDRs on that tenant.
+- Open client questions (rebooking after a booking, slot hours, default brand rules) are in the discovery note, section 7; the safe defaults are in use.
 
 ## Layout
 
@@ -26,7 +62,7 @@ data/             pilot pack (read only)
 docs/             discovery note, roadmap, phase plans, DEPLOY.md (EC2 runbook)
 docker-compose.yml  local development: Postgres 16 on 127.0.0.1:5433
 compose.ec2.yml   EC2: Caddy (HTTPS) + app (backend/Dockerfile) + Postgres; see docs/DEPLOY.md
-deploy/           Caddyfile
+deploy/           Caddyfile, deploy.sh (ship a commit to EC2)
 ```
 
 ## Setup (local)
