@@ -133,3 +133,16 @@ body { background: #dfe6da; }
 .composer textarea:focus-visible, button:focus-visible { outline: 2px solid #338665; outline-offset: 1px; }
 @media(min-width:600px) { .phone { max-width: 680px; margin: 16px auto 0; height: calc(100dvh - 32px); border-radius: 22px; } }
 @media(prefers-reduced-motion:reduce) { .bubble, .typing-bubble i { animation: none; } }
+
+@media (max-width: 599px) {
+  .bar { min-height: 60px; padding-inline: 16px; }
+  .entry { min-height: 0; padding: 16px; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+  .card { padding: clamp(18px, 5.6vw, 26px); }
+  .card .lead { margin-bottom: 14px; }
+  .bubble { max-width: 88%; }
+  .messages { overscroll-behavior-y: contain; }
+  .quick { flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; }
+  .quick button { flex: none; min-height: 44px; padding-inline: 16px; }
+  .icon { min-height: 44px; min-width: 44px; }
+  .composer textarea { min-height: 44px; }
+}

@@ -150,7 +150,7 @@
     var body = el("div", { class: "bubble" }, [
       m.from === "agent" && first ? el("div", { class: "author", text: (m.author || "Team") + " · Dellivery team" }) : null,
       NDR.richText(m.text),
-      el("span", { class: "meta" }, [NDR.time(m.at), out ? el("span", { class: "tick", text: extra === "pending" ? "🕓" : "✓✓" }) : null])
+      el("span", { class: "meta" }, [NDR.time(m.at), out ? el("span", { class: "tick", text: extra === "pending" ? "Sending" : "✓✓" }) : null])
     ]);
     return el("div", { class: "row " + (out ? "out" : "in") + (first ? " first" : "") + (extra ? " " + extra : "") }, [body]);
   }

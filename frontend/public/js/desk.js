@@ -8,7 +8,7 @@
 
   const STATE = {
     active: ["Bot chatting", "blue"], awaiting_confirm: ["Awaiting yes", "blue"], writing: ["Writing to TMS", "violet"],
-    booked: ["Booked", "green"], returned: ["RTO", "amber"], opted_out: ["Opted out", "red"], desk: ["At desk", "amber"],
+    booked: ["Booked", "green"], returned: ["RTO", "red"], opted_out: ["Opted out", "red"], desk: ["At desk", "amber"],
     handoff_pending: ["Hand-off", "amber"], closed: ["Closed", ""],
   };
   const WAITING = { customer: "waiting on customer", tms: "waiting on TMS", desk: "needs a person", agent: "agent replying", done: "done" };
@@ -82,6 +82,7 @@
   });
 
   function logout(message) {
+    clearTimeout(timers.progress);
     if (live) { live.stop(); live = null; }
     me = null;
     NDR.store.drop(KEY);
@@ -134,6 +135,7 @@
   });
 
   function show(name) {
+    clearTimeout(timers.progress);
     view = name;
     document.querySelectorAll("#views button").forEach((b) => b.classList.toggle("active", b.dataset.view === name));
     ["inbox", "metrics", "brands", "audit"].forEach((v) => { $("view-" + v).hidden = v !== name; });
@@ -176,7 +178,7 @@
   function renderList(rows) {
     const list = clear($("list"));
     if (!rows.length) {
-      list.appendChild(el("div", { class: "empty-list", text: tab === "queue" ? "Nothing needs a person right now. 🎉" : "No conversations here." }));
+      list.appendChild(el("div", { class: "empty-list", text: tab === "queue" ? "Nothing needs a person right now." : "No conversations here." }));
       return;
     }
     rows.forEach((c) => {
@@ -194,7 +196,7 @@
           stateChip(c.state),
           chip(REASON[c.reason_code] || c.reason_code),
           c.desk_reason && ["desk", "handoff_pending"].includes(c.state) ? chip(DESK_REASON[c.desk_reason] || c.desk_reason, "red") : null,
-          c.taken_over_by ? chip("✋ " + c.taken_over_by, "blue") : c.claimed_by ? chip("📌 " + c.claimed_by, "violet") : null,
+          c.taken_over_by ? chip("Replying: " + c.taken_over_by, "blue") : c.claimed_by ? chip("Claimed: " + c.claimed_by, "violet") : null,
           c.is_eval ? chip("eval", "violet") : null,
           c.source === "web" ? chip("web") : null,
         ]),
@@ -204,6 +206,11 @@
   }
 
   // --- one conversation -----------------------------------------------------------------------
+
+  $("toggle-filters").addEventListener("click", (event) => {
+    const button = event.currentTarget;
+    button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
+  });
 
   function setPane(name) {
     $("view-inbox").dataset.pane = name;
@@ -249,6 +256,68 @@
     });
   }
 
+  function conversationProgress(d) {
+    clearTimeout(timers.progress);
+    const outcome = { returned: "RTO", booked: "Reattempt booked", closed: "Closed", opted_out: "Opted out" }[d.state];
+    const messages = d.messages;
+    let sent, reply, answered;
+    for (const message of messages) {
+      if (message.from === "bot" || message.from === "agent") {
+        sent = message;
+        reply = null;
+      } else if (message.from === "customer" && sent && !reply) {
+        reply = message;
+        answered = { sent, reply };
+      }
+    }
+    // A closing acknowledgement does not start another reply window.
+    if (outcome && !reply && answered) {
+      sent = answered.sent;
+      reply = answered.reply;
+    }
+    const waiting = sent && !reply && !outcome && d.waiting_on === "customer";
+    const bar = el("ol", { class: "delivery-progress", "aria-label": "Conversation progress" });
+    function stage(label, value, status) {
+      const caption = el("small", { text: value });
+      bar.appendChild(el("li", { class: status, "aria-current": status === "current" ? "step" : null }, [
+        el("span", { class: "progress-dot", "aria-hidden": "true" }),
+        el("strong", { text: label }), caption,
+      ]));
+      return caption;
+    }
+    stage("Sent", sent ? (sent.from === "bot" ? "Bot · " : "Agent · ") + NDR.time(sent.at) : "Pending", sent ? "complete" : "current");
+    const wait = stage("Reply wait", "—", reply ? "complete" : waiting ? "current" : "pending");
+    stage("Received", reply ? NDR.time(reply.at) : "—", reply ? "complete" : "pending");
+    const result = stage("Outcome", outcome || (d.state === "writing" ? "Booking…" : "Pending"), outcome ? "complete" : d.state === "writing" ? "current" : "pending");
+
+    if (d.state === "returned") result.parentElement.classList.add("rto");
+
+    function updateWait() {
+      const start = Date.parse(sent.at);
+      const end = reply ? Date.parse(reply.at) : Date.now();
+      if (!Number.isFinite(start) || !Number.isFinite(end)) return;
+      const minutes = Math.max(0, Math.floor((end - start) / 60000));
+      wait.textContent = minutes ? minutes + " min" : "<1 min";
+      if (waiting) {
+        const deadline = Date.parse(d.silence_deadline);
+        if (Number.isFinite(deadline)) {
+          const left = Math.ceil((deadline - end) / 60000);
+          if (deadline > start) {
+            const used = Math.max(0, (end - start) / (deadline - start));
+            wait.parentElement.dataset.band = used >= 0.75 ? "urgent" : used >= 0.5 ? "high" : used >= 0.25 ? "moderate" : "low";
+            wait.parentElement.title = Math.floor(used * 100) + "% of the reply window used";
+          }
+          wait.textContent += left > 0 ? " · " + left + "m left" : " · overdue";
+        }
+        timers.progress = setTimeout(() => {
+          if (bar.isConnected && view === "inbox" && me) updateWait();
+        }, 1000);
+      }
+    }
+    if (reply || waiting) updateWait();
+    return bar;
+  }
+
   function renderConv(d) {
     $("conv-empty").hidden = true;
     const conv = $("conv");
@@ -265,7 +334,7 @@
     conv.dataset.composer = composerKey;
     conv.dataset.id = d.conversation_id;
 
-    const holder = d.taken_over_by ? "✋ " + d.taken_over_by + " is replying" : d.claimed_by ? "📌 claimed by " + d.claimed_by : "";
+    const holder = d.taken_over_by ? d.taken_over_by + " is replying" : d.claimed_by ? "Claimed by " + d.claimed_by : "";
     conv.appendChild(el("div", { class: "conv-head" }, [
       el("div", { class: "title" }, [
         el("h2", { text: (d.ndr.customer_name || "Customer") }),
@@ -287,6 +356,7 @@
       ])),
     ]));
 
+    conv.querySelector(".conv-head").appendChild(conversationProgress(d));
     const list = el("div", { class: "transcript" });
     list.appendChild(el("div", { class: "sysline" }, [el("span", { text: "Conversation started " + NDR.day(d.created_at) + " " + NDR.time(d.created_at) })]));
     if (!d.messages.length) {
@@ -312,9 +382,9 @@
     const a = new Set(d.actions);
     const out = [];
     if (a.has("claim")) out.push(el("button", { type: "button", class: "primary", text: "Claim", onclick: () => step("claim") }));
-    if (a.has("takeover")) out.push(el("button", { type: "button", class: "ghost", text: "✋ Take over chat", onclick: () => step("takeover") }));
+    if (a.has("takeover")) out.push(el("button", { type: "button", class: "ghost", text: "Take over chat", onclick: () => step("takeover") }));
     if (a.has("handback")) {
-      const label = d.messages.length ? "↩ Hand back to bot" : "↩ Let the bot message them";
+      const label = d.messages.length ? "Hand back to bot" : "Let the bot message them";
       out.push(el("button", { type: "button", class: "ghost", text: label, onclick: () => step("handback") }));
     }
     if (a.has("release")) out.push(el("button", { type: "button", class: "ghost", text: "Release", onclick: () => step("release") }));
@@ -700,7 +770,7 @@
       if (d.high_value) res.appendChild(el("p", { class: "small", text: "High value for this brand: it went to the Queue, no message sent." }));
       if (d.phone_opted_out) res.appendChild(el("p", { class: "error small", text: "This sandbox phone said STOP earlier, so no messages will be sent to it." }));
       res.appendChild(el("p", {}, [
-        el("a", { href: "chat.html?awb=" + encodeURIComponent(d.awb), target: "_blank", rel: "noopener", text: "Open the customer chat ↗" }),
+        el("a", { href: "chat.html?awb=" + encodeURIComponent(d.awb), target: "_blank", rel: "noopener", text: "Open the customer chat" }),
         d.conversation_id ? "   " : null,
         d.conversation_id ? el("a", { href: "#", text: "Open in the desk", onclick: (e) => {
           e.preventDefault(); dlg.close(); tab = "all"; show("inbox"); open(d.conversation_id); } }) : null,

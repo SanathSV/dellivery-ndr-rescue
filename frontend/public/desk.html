@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="robots" content="noindex">
   <link rel="icon" type="image/svg+xml" href="/delivery-icon.svg">
   <title>Dellivery desk</title>
@@ -47,8 +47,8 @@
       <aside class="list-pane">
         <h2 class="queue-title">Rescue inbox</h2><div class="tabs" id="tabs"></div>
         <div class="filters">
-          <input id="q" aria-label="Search conversations" type="search" placeholder="Search AWB, NDR id, name" maxlength="64">
-          <div class="filter-row">
+          <button type="button" class="ghost" id="toggle-filters" aria-expanded="false" aria-controls="desk-filter-options">Filters</button><input id="q" aria-label="Search conversations" type="search" placeholder="Search AWB, NDR id, name" maxlength="64">
+          <div id="desk-filter-options"><div class="filter-row">
             <select id="f-reason" aria-label="Reason">
               <option value="">All reasons</option>
               <option value="CUSTOMER_NOT_REACHABLE">Not reachable</option>
@@ -80,7 +80,7 @@
             </select>
           </div>
         </div>
-        <div class="list" id="list"></div>
+        </div><div class="list" id="list"></div>
       </aside>
       <main class="conv-pane" id="conv-pane">
         <div class="empty" id="conv-empty">
