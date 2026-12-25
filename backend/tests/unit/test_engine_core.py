@@ -300,3 +300,22 @@ async def test_a_customer_who_went_quiet_mid_chat_gets_the_general_reminder():
     await core.handle(NDR, state, "hello?")
     sent, _ = core.reminder(NDR, state)
     assert sent[0].template_id == "reminder.general.en"
+
+
+# --- the last attempt, for "when did you come?" (25 Dec) --------------------------------------------
+
+
+def test_the_model_gets_the_time_of_the_last_attempt_and_nothing_else_about_it():
+    from datetime import datetime, timezone
+
+    from app.agent.prompt import attempt_text, context_message
+
+    at = datetime(2026, 12, 19, 8, 35, tzinfo=timezone.utc)  # 14:05 IST
+    view = NdrView("NDR5", "CUSTOMER_NOT_REACHABLE", "Plum", "Face wash", 399, customer_name="Kavya Sharma",
+                   city="Pune", attempted_at=at)
+    facts = view.facts()
+    assert attempt_text(facts) == "Saturday 19 Dec, 14:05 IST"
+    context = context_message(facts, at, "en", None, False)
+    assert "- last delivery attempt: Saturday 19 Dec, 14:05 IST" in context
+    assert "Kavya" not in context and "Pune" not in context  # no name, no city
+    assert attempt_text(NDR.facts()) is None  # nothing known: no line at all

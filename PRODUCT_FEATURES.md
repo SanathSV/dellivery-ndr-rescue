@@ -249,6 +249,8 @@ Then send the reason-specific opener.
 
 Code fills `{name}`, `{brand}`, `{item}`, `{amount}`, address and dates. The model never writes these values.
 
+*Changed 25 Dec 2026 (user):* openers are shorter (about a quarter fewer words) and no longer end with "Reply STOP to opt out". STOP still works at any point (CONV-09); the reminders and the chat page's start card still mention it. The model's facts now also hold the day and time of the last delivery attempt, so it can answer "when did your courier come?". The courier's free-text remark is not sent: it can hold a street, a landmark or a name in words.
+
 **CONV-05 Masking (M).**
 - Before any text reaches Sarvam, replace every digit sequence with a typed placeholder:
   - `[PIN#]`: 5–6 digits

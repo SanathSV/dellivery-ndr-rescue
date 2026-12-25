@@ -27,6 +27,7 @@ reminder, and the agent never sees `stage_prepaid`. A conversation the desk clos
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from decimal import Decimal
 
 from app.agent.harness import Agent, HistoryItem, TurnInput, TurnResult, readback
@@ -68,10 +69,11 @@ class NdrView:
     preferred_language: str | None = None
     attempt_no: int | None = None
     prepaid_allowed: bool = True  # the brand offers paying online (PHASE_04 D18); eval: always True
+    attempted_at: datetime | None = None
 
     def facts(self) -> Facts:
         return Facts(self.reason_code, self.brand, self.item, format_amount(self.amount), self.attempt_no,
-                     prepaid_allowed=self.prepaid_allowed)
+                     prepaid_allowed=self.prepaid_allowed, attempted_at=self.attempted_at)
 
     def variant(self, message_type: str) -> str:
         """The cash-only version of a COD template when the brand has no online payment."""

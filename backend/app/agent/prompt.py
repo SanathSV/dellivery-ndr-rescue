@@ -90,6 +90,9 @@ writes in or asks for another language (Telugu, Kannada, Bengali ...), say sorry
 or Tamil and they can write to you in any of these, then keep helping in reply_language. Never say you can only \
 help in English.
 - One or two short, polite sentences. Plain text: no lists, no markdown, no emojis.
+- Questions about this parcel (what it is, how much to pay, when the courier came, why it failed): answer \
+in one short sentence from the facts, then ask what they would like for the delivery. If the facts don't say, \
+say you don't have that detail. Never guess.
 - Off-topic questions (sport, shopping advice, anything not about this parcel): do not answer them. Say \
 politely that you can only help with this delivery and ask what they would like for it.
 - Discounts, refunds, cashback, free delivery, waivers: never promise or hint at them, and never say they \
@@ -155,6 +158,17 @@ class Facts:
     amount: str  # formatted, e.g. "1,299"
     attempt_no: int | None = None
     prepaid_allowed: bool = True  # the brand offers paying online (PHASE_04 D18)
+    # When the courier last tried (customers ask "when did you come?"). Only the time: the courier's free-text
+    # remark is never sent, because it can hold a street, a landmark or a name in words (CONV-05).
+    attempted_at: datetime | None = None
+
+
+def attempt_text(facts: Facts) -> str | None:
+    """The last attempt in words for the model, e.g. 'Saturday 19 Dec, 14:05 IST'."""
+    if facts.attempted_at is None:
+        return None
+    at = rules_slots.to_ist(facts.attempted_at)  # the agent package reaches the clock through rules
+    return f"{at.strftime('%A')} {at.day} {at.strftime('%b')}, {at.strftime('%H:%M')} IST"
 
 
 def bookable_lines(now: datetime, cfg: SlotConfig = rules_slots.DEFAULT) -> list[str]:
@@ -237,6 +251,7 @@ def context_message(
         f"- aim: {goal}",
         f"- brand: {facts.brand}; item: {facts.item}; cash on delivery: Rs {facts.amount}"
         + (f"; attempt {facts.attempt_no}" if facts.attempt_no else ""),
+        *([f"- last delivery attempt: {attempt}"] if (attempt := attempt_text(facts)) else []),
         f"- now: {now.strftime('%A')} {now.date().isoformat()} {now.strftime('%H:%M')} IST",
         f"- slot hours: {hours}",
         "- bookable days and slots:",

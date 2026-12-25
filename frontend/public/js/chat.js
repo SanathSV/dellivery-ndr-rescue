@@ -22,6 +22,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var session = null, live = null, view = { language: "en", state: "open", agent: null, brand: null };
   var seen = {}, lastId = 0, lastDay = "", lastFrom = "", sending = false, typingRow = null, pending = [];
+  var typingTimer = null; // the dots start 400 ms after a send, and only if we are still waiting
   var connection = "live";
 
   function ui(key) {
@@ -193,9 +194,13 @@
     pending.push(p);
     $("messages").insertBefore(p.node, typingRow);
     scroll();
-    setTimeout(startTyping, 400);
+    // A fast answer (STOP, a desk conversation, an error) used to come back before the 400 ms were up:
+    // the dots then started after it and stayed, with nobody typing.
+    typingTimer = setTimeout(function () { typingTimer = null; if (sending) startTyping(); }, 400);
     NDR.request("/api/chat/messages", { method: "POST", token: session.token, body: { text: text, after: lastId } })
       .then(function (r) {
+        clearTimeout(typingTimer);
+        typingTimer = null;
         sending = false;
         $("send").disabled = false;
         if (r.status === 401) { leave("Your chat session has ended. Please open the chat again."); return; }
@@ -230,6 +235,8 @@
     if (live) { live.stop(); live = null; }
     session = null;
     NDR.store.drop(KEY);
+    clearTimeout(typingTimer);
+    typingTimer = null;
     stopTyping();
     showEntry(message);
   }

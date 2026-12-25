@@ -19,49 +19,46 @@ LANGUAGES = ("en", "hi", "hinglish", "ta")
 TEMPLATES: dict[str, dict[str, str]] = {
     "opener.CUSTOMER_NOT_REACHABLE": {
         "en": (
-            "Hi {name}, this is Dellivery about your {brand} order ({item}, ₹{amount} cash on "
-            "delivery). Our courier couldn't reach you on the last attempt. When should we try "
-            "again? Tell us a day (up to {last_day}) and morning, afternoon or evening. "
-            "Reply STOP to opt out."
+            "Hi {name}, Dellivery here about your {brand} order ({item}, ₹{amount} COD). Our "
+            "courier couldn't reach you. When should we come again? Tell us a day up to "
+            "{last_day}: morning, afternoon or evening."
         ),
         "hinglish": (
-            "Namaste {name}, Dellivery se message. Aapka {brand} order ({item}, ₹{amount} cash on "
-            "delivery) deliver nahi ho paaya kyunki courier aapse sampark nahi kar paaya. Dobara "
-            "kab aayein? Din batayein ({last_day} tak) aur subah, dopahar ya shaam. Messages band "
-            "karne ke liye STOP likhein."
+            "Namaste {name}, Dellivery se message. Aapke {brand} order ({item}, ₹{amount} COD) ke "
+            "liye courier aapse sampark nahi kar paaya. Dobara kab aayein? {last_day} tak ka din "
+            "batayein: subah, dopahar ya shaam."
         ),
         "hi": (
-            "नमस्ते {name}, Dellivery की ओर से संदेश। आपका {brand} ऑर्डर ({item}, ₹{amount} कैश ऑन "
-            "डिलीवरी) डिलीवर नहीं हो पाया क्योंकि कूरियर आपसे संपर्क नहीं कर पाया। हम दोबारा कब आएँ? "
-            "दिन बताइए ({last_day} तक) और सुबह, दोपहर या शाम। संदेश बंद करने के लिए STOP लिखें।"
+            "नमस्ते {name}, Dellivery की ओर से संदेश। आपके {brand} ऑर्डर ({item}, ₹{amount} कैश "
+            "ऑन डिलीवरी) के लिए कूरियर आपसे संपर्क नहीं कर पाया। हम दोबारा कब आएँ? {last_day} तक "
+            "का दिन बताइए: सुबह, दोपहर या शाम।"
         ),
         "ta": (
             "வணக்கம் {name}, Dellivery-இலிருந்து செய்தி. உங்கள் {brand} ஆர்டர் ({item}, ₹{amount} "
-            "கேஷ் ஆன் டெலிவரி) டெலிவரி ஆகவில்லை, ஏனெனில் கூரியரால் உங்களைத் தொடர்பு கொள்ள "
-            "முடியவில்லை. மீண்டும் எப்போது வரலாம்? எந்த நாள் ({last_day} வரை), காலை, மதியம் அல்லது "
-            "மாலை என்று சொல்லுங்கள். செய்திகளை நிறுத்த STOP என்று அனுப்புங்கள்."
+            "கேஷ் ஆன் டெலிவரி): கூரியரால் உங்களைத் தொடர்பு கொள்ள முடியவில்லை. மீண்டும் எப்போது "
+            "வரலாம்? எந்த நாள் ({last_day} வரை), காலை, மதியம் அல்லது மாலை என்று சொல்லுங்கள்."
         ),
     },
     "opener.FUTURE_DELIVERY_REQUESTED": {
         "en": (
-            "Hi {name}, this is Dellivery about your {brand} order ({item}, ₹{amount} cash on "
-            "delivery). You asked us to come later. Which day suits you (up to {last_day}): "
-            "morning, afternoon or evening? Reply STOP to opt out."
+            "Hi {name}, Dellivery here about your {brand} order ({item}, ₹{amount} COD). You "
+            "asked us to come later. Which day up to {last_day} suits you: morning, afternoon or "
+            "evening?"
         ),
         "hinglish": (
-            "Namaste {name}, Dellivery se message. Aapke {brand} order ({item}, ₹{amount} cash on "
-            "delivery) ke liye aapne baad mein aane ko kaha tha. Kaunsa din theek rahega "
-            "({last_day} tak): subah, dopahar ya shaam? Messages band karne ke liye STOP likhein."
+            "Namaste {name}, Dellivery se message. Aapne {brand} order ({item}, ₹{amount} COD) ke "
+            "liye baad mein aane ko kaha tha. {last_day} tak kaunsa din theek rahega: subah, "
+            "dopahar ya shaam?"
         ),
         "hi": (
-            "नमस्ते {name}, Dellivery की ओर से संदेश। आपके {brand} ऑर्डर ({item}, ₹{amount} कैश ऑन "
-            "डिलीवरी) के लिए आपने बाद में आने को कहा था। कौन सा दिन ठीक रहेगा ({last_day} तक): "
-            "सुबह, दोपहर या शाम? संदेश बंद करने के लिए STOP लिखें।"
+            "नमस्ते {name}, Dellivery की ओर से संदेश। आपने {brand} ऑर्डर ({item}, ₹{amount} कैश "
+            "ऑन डिलीवरी) के लिए बाद में आने को कहा था। {last_day} तक कौन सा दिन ठीक रहेगा: सुबह, "
+            "दोपहर या शाम?"
         ),
         "ta": (
             "வணக்கம் {name}, Dellivery-இலிருந்து செய்தி. உங்கள் {brand} ஆர்டருக்கு ({item}, "
-            "₹{amount} கேஷ் ஆன் டெலிவரி) பிறகு வரச் சொன்னீர்கள். எந்த நாள் ({last_day} வரை) "
-            "வசதி: காலை, மதியம் அல்லது மாலை? செய்திகளை நிறுத்த STOP என்று அனுப்புங்கள்."
+            "₹{amount} கேஷ் ஆன் டெலிவரி) பிறகு வரச் சொன்னீர்கள். எந்த நாள் ({last_day} வரை) வசதி: "
+            "காலை, மதியம் அல்லது மாலை?"
         ),
     },
     "readback.reattempt": {
@@ -159,85 +156,76 @@ TEMPLATES: dict[str, dict[str, str]] = {
     # --- Phase 2 (PHASE_02 §7) ----------------------------------------------------------------
     "opener.ADDRESS_ISSUE": {
         "en": (
-            "Hi {name}, this is Dellivery about your {brand} order ({item}, ₹{amount} cash on "
-            "delivery). Our courier couldn't find your address. Please send your house or flat "
-            "number, a landmark and the pincode, and we'll try again. Reply STOP to opt out."
+            "Hi {name}, Dellivery here about your {brand} order ({item}, ₹{amount} COD). Our "
+            "courier couldn't find your address. Please send your house or flat number, a "
+            "landmark and the pincode."
         ),
         "hinglish": (
-            "Namaste {name}, Dellivery se message. Aapka {brand} order ({item}, ₹{amount} cash on "
-            "delivery) deliver nahi ho paaya kyunki courier ko aapka address nahi mila. Kripya apna "
-            "ghar ya flat number, koi landmark aur pincode bhejiye, hum dobara try karenge. Messages "
-            "band karne ke liye STOP likhein."
+            "Namaste {name}, Dellivery se message. Courier ko aapke {brand} order ({item}, "
+            "₹{amount} COD) ka address nahi mila. Kripya ghar ya flat number, landmark aur "
+            "pincode bhejiye."
         ),
         "hi": (
-            "नमस्ते {name}, Dellivery की ओर से संदेश। आपका {brand} ऑर्डर ({item}, ₹{amount} कैश ऑन "
-            "डिलीवरी) डिलीवर नहीं हो पाया क्योंकि कूरियर को आपका पता नहीं मिला। कृपया अपना मकान या "
-            "फ़्लैट नंबर, कोई लैंडमार्क और पिनकोड भेजिए, हम दोबारा कोशिश करेंगे। संदेश बंद करने के लिए "
-            "STOP लिखें।"
+            "नमस्ते {name}, Dellivery की ओर से संदेश। कूरियर को आपके {brand} ऑर्डर ({item}, "
+            "₹{amount} कैश ऑन डिलीवरी) का पता नहीं मिला। कृपया मकान या फ़्लैट नंबर, लैंडमार्क और "
+            "पिनकोड भेजिए।"
         ),
         "ta": (
             "வணக்கம் {name}, Dellivery-இலிருந்து செய்தி. உங்கள் {brand} ஆர்டர் ({item}, ₹{amount} "
-            "கேஷ் ஆன் டெலிவரி) டெலிவரி ஆகவில்லை, ஏனெனில் கூரியரால் உங்கள் முகவரியைக் கண்டுபிடிக்க "
-            "முடியவில்லை. உங்கள் வீடு அல்லது பிளாட் எண், அருகிலுள்ள அடையாளம் (landmark) மற்றும் "
-            "பின்கோடை அனுப்புங்கள், மீண்டும் முயற்சிப்போம். செய்திகளை நிறுத்த STOP என்று அனுப்புங்கள்."
+            "கேஷ் ஆன் டெலிவரி): கூரியரால் உங்கள் முகவரியைக் கண்டுபிடிக்க முடியவில்லை. உங்கள் வீடு "
+            "அல்லது பிளாட் எண், அருகிலுள்ள அடையாளம் (landmark) மற்றும் பின்கோடை அனுப்புங்கள்."
         ),
     },
     # Ritu: "we can switch them to prepaid. The TMS sends the payment link." Never a discount.
     "opener.COD_NOT_READY": {
         "en": (
-            "Hi {name}, this is Dellivery about your {brand} order ({item}, ₹{amount} cash on "
-            "delivery). The delivery couldn't be completed because the cash wasn't ready. You can "
-            "pay online instead: we'll send you a payment link. Or tell us a day (up to {last_day}) "
-            "when you'll have the cash, and morning, afternoon or evening. Reply STOP to opt out."
+            "Hi {name}, Dellivery here about your {brand} order ({item}, ₹{amount} COD). The cash "
+            "wasn't ready at delivery. You can pay online (we'll send a link), or tell us a day "
+            "up to {last_day} and morning, afternoon or evening."
         ),
         "hinglish": (
-            "Namaste {name}, Dellivery se message. Aapka {brand} order ({item}, ₹{amount} cash on "
-            "delivery) deliver nahi ho paaya kyunki cash tayyar nahi tha. Aap online bhi pay kar "
-            "sakte hain: hum aapko payment link bhej denge. Ya woh din batayein ({last_day} tak) jab "
-            "cash tayyar hoga, aur subah, dopahar ya shaam. Messages band karne ke liye STOP likhein."
+            "Namaste {name}, Dellivery se message. Aapke {brand} order ({item}, ₹{amount} COD) ke "
+            "time cash tayyar nahi tha. Online pay karna ho to hum link bhej denge, ya {last_day} "
+            "tak ka din batayein: subah, dopahar ya shaam."
         ),
         "hi": (
-            "नमस्ते {name}, Dellivery की ओर से संदेश। आपका {brand} ऑर्डर ({item}, ₹{amount} कैश ऑन "
-            "डिलीवरी) डिलीवर नहीं हो पाया क्योंकि नकद तैयार नहीं था। आप ऑनलाइन भी भुगतान कर सकते हैं: "
-            "हम आपको भुगतान लिंक भेज देंगे। या वह दिन बताइए ({last_day} तक) जब नकद तैयार होगा, और "
-            "सुबह, दोपहर या शाम। संदेश बंद करने के लिए STOP लिखें।"
+            "नमस्ते {name}, Dellivery की ओर से संदेश। आपके {brand} ऑर्डर ({item}, ₹{amount} कैश "
+            "ऑन डिलीवरी) के समय नकद तैयार नहीं था। ऑनलाइन भुगतान के लिए हम लिंक भेज सकते हैं, या "
+            "{last_day} तक का दिन बताइए: सुबह, दोपहर या शाम।"
         ),
         "ta": (
-            "வணக்கம் {name}, Dellivery-இலிருந்து செய்தி. பணம் தயாராக இல்லாததால் உங்கள் {brand} ஆர்டர் "
-            "({item}, ₹{amount} கேஷ் ஆன் டெலிவரி) டெலிவரி ஆகவில்லை. நீங்கள் ஆன்லைனிலும் "
-            "செலுத்தலாம்: உங்களுக்கு பணம் செலுத்தும் இணைப்பை அனுப்புவோம். அல்லது பணம் தயாராக "
-            "இருக்கும் நாளை ({last_day} வரை), காலை, மதியம் அல்லது மாலை என்று சொல்லுங்கள். "
-            "செய்திகளை நிறுத்த STOP என்று அனுப்புங்கள்."
+            "வணக்கம் {name}, Dellivery-இலிருந்து செய்தி. பணம் தயாராக இல்லாததால் உங்கள் {brand} "
+            "ஆர்டர் ({item}, ₹{amount} கேஷ் ஆன் டெலிவரி) டெலிவரி ஆகவில்லை. ஆன்லைனில் செலுத்தலாம் "
+            "(இணைப்பை அனுப்புவோம்), அல்லது பணம் தயாராக இருக்கும் நாளை ({last_day} வரை), காலை, "
+            "மதியம் அல்லது மாலை என்று சொல்லுங்கள்."
         ),
     },
     # The one neutral question (Ritu: "If they insist, we mark RTO. Don't fight."). A refusal
     # after this goes straight to readback.rto: asking again would turn their "yes" around.
     "opener.CUSTOMER_REFUSED": {
         "en": (
-            "Hi {name}, this is Dellivery about your {brand} order ({item}, ₹{amount} cash on "
-            "delivery). Our courier noted that the delivery was refused. Do you still want this "
-            "order? If yes, tell us a day (up to {last_day}) and morning, afternoon or evening. If "
-            "not, we'll return it to the seller. Reply STOP to opt out."
+            "Hi {name}, Dellivery here about your {brand} order ({item}, ₹{amount} COD). Our "
+            "courier noted the delivery was refused. Do you still want it? If yes, tell us a day "
+            "up to {last_day} and morning, afternoon or evening. If not, we'll return it to the "
+            "seller."
         ),
         "hinglish": (
             "Namaste {name}, Dellivery se message. Courier ke hisaab se aapke {brand} order "
-            "({item}, ₹{amount} cash on delivery) ki delivery mana kar di gayi thi. Kya aapko yeh "
-            "order abhi bhi chahiye? Agar chahiye to din batayein ({last_day} tak) aur subah, "
-            "dopahar ya shaam. Agar nahi chahiye to hum ise seller ko wapas bhej denge. Messages "
-            "band karne ke liye STOP likhein."
+            "({item}, ₹{amount} COD) ki delivery mana kar di gayi thi. Kya yeh order abhi bhi "
+            "chahiye? Chahiye to {last_day} tak ka din batayein: subah, dopahar ya shaam. Nahi "
+            "chahiye to hum ise seller ko wapas bhej denge."
         ),
         "hi": (
-            "नमस्ते {name}, Dellivery की ओर से संदेश। कूरियर के अनुसार आपके {brand} ऑर्डर ({item}, "
-            "₹{amount} कैश ऑन डिलीवरी) की डिलीवरी लेने से मना किया गया था। क्या आपको यह ऑर्डर अब भी "
-            "चाहिए? अगर हाँ, तो दिन बताइए ({last_day} तक) और सुबह, दोपहर या शाम। अगर नहीं, तो हम "
-            "इसे विक्रेता को वापस भेज देंगे। संदेश बंद करने के लिए STOP लिखें।"
+            "नमस्ते {name}, Dellivery की ओर से संदेश। कूरियर के अनुसार आपके {brand} ऑर्डर "
+            "({item}, ₹{amount} कैश ऑन डिलीवरी) की डिलीवरी लेने से मना किया गया था। क्या यह ऑर्डर "
+            "अब भी चाहिए? चाहिए तो {last_day} तक का दिन बताइए: सुबह, दोपहर या शाम। नहीं तो हम इसे "
+            "विक्रेता को वापस भेज देंगे।"
         ),
         "ta": (
             "வணக்கம் {name}, Dellivery-இலிருந்து செய்தி. உங்கள் {brand} ஆர்டரை ({item}, ₹{amount} "
-            "கேஷ் ஆன் டெலிவரி) பெற மறுக்கப்பட்டதாக கூரியர் குறிப்பிட்டுள்ளார். இந்த ஆர்டர் இன்னும் "
-            "வேண்டுமா? வேண்டுமென்றால், எந்த நாள் ({last_day} வரை), காலை, மதியம் அல்லது மாலை என்று "
-            "சொல்லுங்கள். வேண்டாமென்றால், விற்பனையாளரிடம் திருப்பி அனுப்புவோம். செய்திகளை நிறுத்த "
-            "STOP என்று அனுப்புங்கள்."
+            "கேஷ் ஆன் டெலிவரி) பெற மறுக்கப்பட்டதாக கூரியர் குறிப்பிட்டுள்ளார். இந்த ஆர்டர் "
+            "இன்னும் வேண்டுமா? வேண்டுமென்றால், எந்த நாள் ({last_day} வரை), காலை, மதியம் அல்லது "
+            "மாலை என்று சொல்லுங்கள். வேண்டாமென்றால், விற்பனையாளரிடம் திருப்பி அனுப்புவோம்."
         ),
     },
     # {address_text} comes from format_address(); the model's copy is rendered with placeholders.
@@ -504,26 +492,24 @@ TEMPLATES: dict[str, dict[str, str]] = {
     # --- Phase 4: a brand that switched paying online off (PHASE_04 D18): the same messages, cash only.
     "opener.COD_NOT_READY.cash_only": {
         "en": (
-            "Hi {name}, this is Dellivery about your {brand} order ({item}, ₹{amount} cash on "
-            "delivery). The delivery couldn't be completed because the cash wasn't ready. Tell us a day "
-            "(up to {last_day}) when you'll have the cash, and morning, afternoon or evening. "
-            "Reply STOP to opt out."
+            "Hi {name}, Dellivery here about your {brand} order ({item}, ₹{amount} COD). The cash "
+            "wasn't ready at delivery. When will you have it? Tell us a day up to {last_day} and "
+            "morning, afternoon or evening."
         ),
         "hinglish": (
-            "Namaste {name}, Dellivery se message. Aapka {brand} order ({item}, ₹{amount} cash on "
-            "delivery) deliver nahi ho paaya kyunki cash tayyar nahi tha. Woh din batayein ({last_day} tak) "
-            "jab cash tayyar hoga, aur subah, dopahar ya shaam. Messages band karne ke liye STOP likhein."
+            "Namaste {name}, Dellivery se message. Aapke {brand} order ({item}, ₹{amount} COD) ke "
+            "time cash tayyar nahi tha. Cash kab tayyar hoga? {last_day} tak ka din batayein: "
+            "subah, dopahar ya shaam."
         ),
         "hi": (
-            "नमस्ते {name}, Dellivery की ओर से संदेश। आपका {brand} ऑर्डर ({item}, ₹{amount} कैश ऑन "
-            "डिलीवरी) डिलीवर नहीं हो पाया क्योंकि नकद तैयार नहीं था। वह दिन बताइए ({last_day} तक) जब नकद "
-            "तैयार होगा, और सुबह, दोपहर या शाम। संदेश बंद करने के लिए STOP लिखें।"
+            "नमस्ते {name}, Dellivery की ओर से संदेश। आपके {brand} ऑर्डर ({item}, ₹{amount} कैश "
+            "ऑन डिलीवरी) के समय नकद तैयार नहीं था। नकद कब तैयार होगा? {last_day} तक का दिन बताइए: "
+            "सुबह, दोपहर या शाम।"
         ),
         "ta": (
-            "வணக்கம் {name}, Dellivery-இலிருந்து செய்தி. பணம் தயாராக இல்லாததால் உங்கள் {brand} ஆர்டர் "
-            "({item}, ₹{amount} கேஷ் ஆன் டெலிவரி) டெலிவரி ஆகவில்லை. பணம் தயாராக இருக்கும் நாளை "
-            "({last_day} வரை), காலை, மதியம் அல்லது மாலை என்று சொல்லுங்கள். "
-            "செய்திகளை நிறுத்த STOP என்று அனுப்புங்கள்."
+            "வணக்கம் {name}, Dellivery-இலிருந்து செய்தி. பணம் தயாராக இல்லாததால் உங்கள் {brand} "
+            "ஆர்டர் ({item}, ₹{amount} கேஷ் ஆன் டெலிவரி) டெலிவரி ஆகவில்லை. பணம் தயாராக இருக்கும் "
+            "நாளை ({last_day} வரை), காலை, மதியம் அல்லது மாலை என்று சொல்லுங்கள்."
         ),
     },
     "reminder.COD_NOT_READY.cash_only": {

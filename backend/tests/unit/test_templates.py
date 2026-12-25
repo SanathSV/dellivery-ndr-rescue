@@ -61,10 +61,14 @@ def test_template_is_written_in_its_language(t, lang):
 
 
 @pytest.mark.parametrize("lang", m.LANGUAGES)
-def test_openers_tell_the_customer_about_stop(lang):
+def test_openers_are_short_and_leave_stop_out(lang):
+    """25 Dec (user): the first message doesn't mention STOP and stays short. STOP still works at any
+    time (CONV-09); the reminders and the chat page still mention it."""
+    cap = 330 if lang == "ta" else 300  # Tamil words are longer in characters
     for t in m.TEMPLATES:
         if t.startswith("opener."):
-            assert "STOP" in m.TEMPLATES[t][lang]
+            text = m.render(t, lang, **VALUES).text
+            assert "STOP" not in text and len(text) <= cap, (t, lang, len(text))
 
 
 def test_templates_contain_no_hardcoded_numbers():

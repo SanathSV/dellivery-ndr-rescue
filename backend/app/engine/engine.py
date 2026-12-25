@@ -200,7 +200,7 @@ def _view(ndr: Ndr, prepaid_allowed: bool = True) -> NdrView:
     return NdrView(ndr.ndr_id, ndr.reason_code, ndr.brand or "", item, ndr.cod_amount,
                    customer_name=ndr.customer_name or "", city=ndr.city,
                    preferred_language=ndr.preferred_language, attempt_no=ndr.attempt_no,
-                   prepaid_allowed=prepaid_allowed)
+                   prepaid_allowed=prepaid_allowed, attempted_at=ndr.attempted_at)
 
 
 def _desk_reason(view: JobView) -> str:

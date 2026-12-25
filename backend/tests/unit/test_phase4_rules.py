@@ -28,9 +28,10 @@ def test_cash_only_wording_never_offers_paying_online(key, lang):
     assert any(w in TEMPLATES[key.removesuffix(".cash_only")][lang].lower() for w in ONLINE_WORDS)  # the twin does
 
 
-@pytest.mark.parametrize("key,lang", [(k, lang) for k in CASH_ONLY if not k.startswith("rephrase") for lang in LANGS])
-def test_cash_only_openers_and_reminders_keep_the_stop_line(key, lang):
-    assert "STOP" in TEMPLATES[key][lang]
+@pytest.mark.parametrize("lang", LANGS)
+def test_cash_only_reminder_keeps_the_stop_line_and_the_opener_leaves_it_out(lang):
+    assert "STOP" in TEMPLATES["reminder.COD_NOT_READY.cash_only"][lang]
+    assert "STOP" not in TEMPLATES["opener.COD_NOT_READY.cash_only"][lang]  # like every opener (25 Dec)
 
 
 def test_the_prepaid_tool_is_removed_and_refused_when_the_brand_says_no():

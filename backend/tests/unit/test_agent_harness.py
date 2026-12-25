@@ -261,3 +261,14 @@ async def test_the_model_is_told_what_each_customer_number_is_never_its_digits()
     context = Agent.messages_for(inp)[1]["content"]
     assert "- [PIN1] = a 6-digit pincode" in context and "- [N1] = a 2-digit number" in context
     assert "560100" not in context and "12" not in context.split("numbers the customer typed")[1]
+
+
+def test_the_last_attempt_is_in_the_facts_for_parcel_questions():
+    from datetime import datetime, timezone
+
+    inp = turn("when did your courier come?")
+    inp.facts = Facts("CUSTOMER_NOT_REACHABLE", "Plum", "Face wash", "399", 2,
+                      attempted_at=datetime(2026, 12, 21, 13, 0, tzinfo=timezone.utc))
+    context = Agent.messages_for(inp)[1]["content"]
+    assert "- last delivery attempt: Monday 21 Dec, 18:30 IST" in context
+    assert "when the courier came" in SYSTEM_PROMPT
