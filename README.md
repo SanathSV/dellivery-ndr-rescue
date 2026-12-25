@@ -6,9 +6,10 @@ An AI agent that reads failed cash-on-delivery attempts (NDRs) from the Delliver
 
 | Page | Link | How to use it |
 |---|---|---|
-| **Home** (start here) | https://40-192-20-69.sslip.io | Links to both pages |
-| Desk console | https://40-192-20-69.sslip.io/desk | Any name, password **`India26`** |
-| Customer chat | https://40-192-20-69.sslip.io/chat | The AWB and the last 4 digits of the phone: on the desk, **+ Test NDR** creates a shipment and shows both |
+| **Home** (start here) | https://india-ai-open.web.app | Links to both pages |
+| Customer chat | https://india-ai-open.web.app/chat | Enter the AWB and the last 4 digits of the phone (the desk's **+ Test NDR** gives you both) |
+| Desk console | https://india-ai-open.web.app/desk | Any name and the desk password "India26" |
+| API and eval hooks | https://40-192-20-69.sslip.io | `POST /api/eval/conversations`, `POST /api/eval/conversations/{id}/messages` |
 
 The same pages are mirrored at https://india-ai-open.web.app and call the same server.
 
