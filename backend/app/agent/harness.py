@@ -72,6 +72,11 @@ NUDGES = {
         "The customer's message names a day and a time of day. Call stage_reattempt now instead of replying. "
         "If that slot cannot be booked, the tool tells you which slot to offer instead."
     ),
+    "missed_prepaid": (
+        "The customer's message is about paying online. If they want to pay online (or ask whether they can), "
+        "call stage_prepaid now instead of replying: add a day and slot only if they named one, the system picks "
+        "the earliest slot otherwise and reads it all back. If they don't want to pay online, answer them."
+    ),
     "repeated_reply": (
         "You already sent exactly this reply and it did not help. Say what you understood and ask for the "
         "missing part differently, or call hand_to_desk(unclear)."
@@ -98,6 +103,14 @@ def _has_pincode(masked_text: str) -> bool:
 
 
 _LONG_NUMBER = re.compile(r"\d(?: ?\d){4,}")  # 5+ digits, maybe spaced ("560 100")
+
+# The customer brings up paying online (model test 25 Dec, CONV144: "Online pay kar sakta hoon kya?" got
+# "which day?" in text, twice, and no stage_prepaid).
+_PAY_ONLINE = re.compile(
+    r"\b(?:online|upi|prepaid|pre-paid|gpay|g-pay|google\s*pay|phone\s*pe|phonepe|paytm|pay(?:ment)?\s+link|link\s+bhej\w*)\b"
+    r"|ऑनलाइन|यूपीआई|ஆன்லைன்|యూపీఐ|ఆన్లైన్|ఆన్\u200cలైన్|ಆನ್ಲೈನ್|ಆನ್\u200cಲೈನ್",
+    re.IGNORECASE,
+)
 
 
 def _typed_number(text: str, amount: str) -> bool:
@@ -342,6 +355,11 @@ class Agent:
             if (said_date is not None and said_slot is not None and not already_read_back
                     and "missed_stage" not in guards):
                 return "missed_stage"
+        # Paying online, answered in text: nudge once (the nudge lets the model answer a "no" in text).
+        prepaid_read_back = inp.staged is not None and inp.staged.action == "prepaid" and inp.last_bot_was_readback
+        if (inp.facts.prepaid_allowed and not tried_stage and not prepaid_read_back
+                and "missed_prepaid" not in guards and _PAY_ONLINE.search(inp.customer_text)):
+            return "missed_prepaid"
         # An address with a pincode, answered in text: nudge once to stage it (the code checks the pincode).
         # Only where an address is being collected: elsewhere a pincode alone isn't a new address.
         collecting = inp.facts.reason_code == "ADDRESS_ISSUE" or (inp.staged is not None and inp.staged.action == "address")

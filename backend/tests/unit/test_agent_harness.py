@@ -272,3 +272,37 @@ def test_the_last_attempt_is_in_the_facts_for_parcel_questions():
     context = Agent.messages_for(inp)[1]["content"]
     assert "- last delivery attempt: Monday 21 Dec, 18:30 IST" in context
     assert "when the courier came" in SYSTEM_PROMPT
+
+
+# --- 25 Dec: paying online answered in text (model test CONV144) ----------------------------------
+
+
+def cod_turn(text: str, lang: str = "hinglish", prepaid_allowed: bool = True, staged=None, history=()) -> TurnInput:
+    masked, m = mask(text, {})
+    facts = Facts("COD_NOT_READY", "Bewakoof", "your order", "499", 1, prepaid_allowed=prepaid_allowed)
+    return TurnInput(facts, NOW, lang, list(history), masked, m, staged)
+
+
+async def test_asking_to_pay_online_answered_in_text_is_nudged_to_stage_prepaid():
+    llm = FakeLlm(said("Theek hai, delivery ke liye kaunsa din chahiye?"), said(None, call("stage_prepaid")))
+    r = await run(llm, cod_turn("Cash nahi tha. Online pay kar sakta hoon kya?"))
+    assert r.guards == ["missed_prepaid"] and r.effect.action == "prepaid"
+    assert r.reply.template_id == "readback.prepaid.hinglish"
+
+
+async def test_the_online_nudge_happens_once_and_never_when_prepaid_is_off_or_already_read_back():
+    llm = FakeLlm(said("Kaunsa din?"), said("Kaunsa din theek rahega?"))
+    r = await run(llm, cod_turn("online pay karna hai"))
+    assert r.guards == ["missed_prepaid"] and r.effect is None  # the model kept to text: it goes out
+    r = await run(FakeLlm(said("Sirf cash chalega. Kaunsa din?")), cod_turn("online pay karna hai", prepaid_allowed=False))
+    assert r.guards == []
+    staged = Stage("prepaid", THU, "morning")
+    readback = HistoryItem("bot", "Confirm kar dein: ...", "readback.prepaid.hinglish")
+    r = await run(FakeLlm(said("Haan, link aapko booking ke baad milega.")),
+                  cod_turn("link kab aayega online wala?", staged=staged, history=[readback]))
+    assert "missed_prepaid" not in r.guards
+
+
+async def test_ordinary_slot_replies_are_not_read_as_paying_online():
+    r = await run(FakeLlm(said("Kaunsa samay?")), cod_turn("kal aa jana, cash ready rahega"))
+    assert "missed_prepaid" not in r.guards

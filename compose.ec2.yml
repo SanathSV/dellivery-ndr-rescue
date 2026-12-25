@@ -54,6 +54,7 @@ services:
       DOMAIN: ${DOMAIN:?set DOMAIN in .env.prod, e.g. 40-192-20-69.sslip.io}
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./frontend/public:/srv/pages:ro   # the web pages, so one link serves pages and API (25 Dec)
       - caddy_data:/data        # certificates survive restarts
       - caddy_config:/config
     depends_on:

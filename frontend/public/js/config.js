@@ -1,4 +1,5 @@
-// Where the API lives. The pages are static files (Firebase Hosting); the API is the EC2 server.
+// Where the API lives. The pages are static files, served by Firebase Hosting and by the EC2 server
+// itself (same files); the API is always the EC2 server, so on EC2 it is the page's own origin.
 // Opened from localhost (python -m http.server / firebase serve) they talk to a local backend.
 (function () {
   "use strict";

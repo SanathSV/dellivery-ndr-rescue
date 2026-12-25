@@ -1,6 +1,27 @@
 # The only public entry point: HTTPS on 443 (80 only redirects and answers the certificate check).
 # Judges send their TMS key in the request body, so plain HTTP is never served.
+#
+# One link for everything (25 Dec): the API, the eval hooks and the live updates go to the app; every
+# other path is the web pages (the same files Firebase Hosting serves, from frontend/public). So the
+# submitted link works for a person (home, /chat, /desk) and for the graders' POST /api/eval/... calls.
 {$DOMAIN} {
 	encode gzip
-	reverse_proxy app:8000
+
+	@app path /api/* /ws/* /health
+	handle @app {
+		reverse_proxy app:8000
+	}
+
+	handle {
+		root * /srv/pages
+		header {
+			Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://{$DOMAIN} wss://{$DOMAIN}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+			Permissions-Policy "camera=(), microphone=(), geolocation=()"
+			Cache-Control no-cache
+		}
+		try_files {path} {path}.html
+		file_server
+	}
 }

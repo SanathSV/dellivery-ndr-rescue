@@ -10,7 +10,7 @@ set -euo pipefail
 
 HOST="${1:-ndr-ec2}"
 cd "$(git rev-parse --show-toplevel)"
-SHIPPED=(backend deploy compose.ec2.yml)
+SHIPPED=(backend deploy compose.ec2.yml frontend/public)
 
 if [ -n "$(git status --porcelain -- "${SHIPPED[@]}")" ]; then
   echo "Uncommitted changes (only committed code is deployed). Commit or stash them first:"
@@ -48,10 +48,17 @@ if [ -n "$(docker ps -q -f "name=^${PG}\$")" ]; then
   echo "    database backed up in ~/backups"
 fi
 
+OLD_CADDY="$(cat deploy/Caddyfile compose.ec2.yml 2>/dev/null | md5sum)"
 rm -rf backend deploy compose.ec2.yml          # old code only; .env.prod and the database stay
+# The pages folder is emptied, not removed: Caddy has it mounted, and a new folder would not be seen.
+mkdir -p frontend/public && find frontend/public -mindepth 1 -delete
 tar -xzf ~/ndr-$VERSION.tgz
 echo "$VERSION" > DEPLOYED
 dc up -d --build --remove-orphans
+if [ "$OLD_CADDY" != "$(cat deploy/Caddyfile compose.ec2.yml | md5sum)" ]; then
+  dc up -d --force-recreate --no-deps caddy    # Caddy reads its config file only when it starts
+  echo "    Caddy restarted with the new config"
+fi
 
 echo "    waiting for the app to report healthy..."
 status=starting

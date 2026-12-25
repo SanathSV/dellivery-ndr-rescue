@@ -6,7 +6,7 @@
 | Server | EC2 `i-087c77e39b3862a64`, region ap-south-2 (Hyderabad), Elastic IP `40.192.20.69`, Ubuntu 24.04 |
 | Login | `ssh ndr-ec2` (an alias in your `~/.ssh/config`, see section 2) |
 | What runs | 3 Docker containers from `compose.ec2.yml`: **caddy** (HTTPS, the only public ports 80/443) → **app** (our backend) → **postgres** (not reachable from outside) |
-| Web pages (Phase 4) | The customer chat and the desk console are on **Firebase Hosting** and call this server: section 6 |
+| Web pages (Phase 4) | Served by **Caddy on this server** (since 25 Dec: one link for the pages and the API, from `frontend/public`), and mirrored on **Firebase Hosting**: section 6 |
 | Settings and secrets | `.env.prod` (production), separate from `.env` (development). The one in use is `~/ndr-rescue/.env.prod` on the server; whoever set it up keeps a git-ignored copy in the repo root. Never in git, never in the image |
 
 `sslip.io` is a free DNS name that points back to the IP inside it, which lets Caddy get a real HTTPS certificate without buying a domain. HTTPS matters because judges send their TMS key in the request body.
@@ -21,7 +21,7 @@ bash deploy/deploy.sh                  # Git Bash on Windows, or Terminal on mac
 ```
 
 The script:
-1. stops if `backend/`, `deploy/` or `compose.ec2.yml` has uncommitted changes;
+1. stops if `backend/`, `deploy/`, `compose.ec2.yml` or `frontend/public/` has uncommitted changes;
 2. packs the current commit and copies it to the server;
 3. backs up the database (kept in `~/backups` on the server);
 4. replaces the code, rebuilds and restarts (database migrations run automatically on start);
