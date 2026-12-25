@@ -1,18 +1,19 @@
 # Dellivery NDR rescue agent
 
-An AI agent that reads failed cash-on-delivery attempts (NDRs) from the Dellivery TMS, chats with each customer in English, Hindi, Hinglish or Tamil, books the fix they confirm (a new slot, an address fix, paying online, or a return) and writes it back to the TMS idempotently under its rate limit. A desk console shows every conversation live and lets an agent take over.
+## ▶ Try it live: **https://india-ai-open.web.app**
 
-**Live**
+| Page | Link | How to use it |
+|---|---|---|
+| **Home** (start here) | https://india-ai-open.web.app | Links to both pages |
+| Customer chat | https://india-ai-open.web.app/chat | Enter the AWB and the last 4 digits of the phone (the desk's **+ Test NDR** gives you both) |
+| Desk console | https://india-ai-open.web.app/desk | Any name and the desk password (ask the team) |
+| API and eval hooks | https://40-192-20-69.sslip.io | `POST /api/eval/conversations`, `POST /api/eval/conversations/{id}/messages` |
 
-| | |
-|---|---|
-| Customer chat | https://india-ai-open.web.app/chat (the AWB and the last 4 digits of the phone) |
-| Desk console | https://india-ai-open.web.app/desk (any name and the desk password, ask the team) |
-| API and eval hooks | https://40-192-20-69.sslip.io: `POST /api/eval/conversations`, `POST /api/eval/conversations/{id}/messages` |
+An AI agent that reads failed cash-on-delivery attempts (NDRs) from the Dellivery TMS, chats with each customer in English, Hindi, Hinglish or Tamil (and Telugu or Kannada when the customer writes in them or asks), books the fix they confirm (a new slot, an address fix, paying online, or a return) and writes it back to the TMS idempotently under its rate limit. A desk console shows every conversation live and lets an agent take over.
 
 **Docs:** requirements [`PRODUCT_FEATURES.md`](PRODUCT_FEATURES.md) · discovery note (M1) [`docs/discovery.md`](docs/discovery.md) · roadmap [`docs/PHASES.md`](docs/PHASES.md) and phase plans in [`docs/plans/`](docs/plans/) · deploy runbook [`docs/DEPLOY.md`](docs/DEPLOY.md) · walkthrough notes [`docs/WALKTHROUGH.md`](docs/WALKTHROUGH.md) · status [`PROGRESS.md`](PROGRESS.md)
 
-> **Status (25 Dec 2026):** Phases 1–4 built and deployed: all five NDR reasons in four languages; the TMS client (retries with backoff, rate limit, pagination, idempotent writes checked against the shipment); one reminder after silence, then the desk; the web chat and the desk console (live list, timeline, takeover, desk bookings, metrics, per-brand high-value threshold and prepaid switch). 1,142 automated tests. Not built: outbound voice calls (bonus) and a settings page (settings are environment variables).
+> **Status (25 Dec 2026):** Phases 1–4 built and deployed: all five NDR reasons in four languages (plus Telugu and Kannada replies, added 25 Dec); the TMS client (retries with backoff, rate limit, pagination, idempotent writes checked against the shipment); one reminder after silence, then the desk; the web chat and the desk console (live list, timeline, takeover, desk bookings, metrics, per-brand high-value threshold and prepaid switch). 1,440 automated tests; model test 299/300 on the 300 samples (₹0.005 of AI per conversation); judge rehearsal 20/20 on the real sandbox (25 Dec). Not built: outbound voice calls (bonus) and a settings page (settings are environment variables).
 
 ## Architecture
 
@@ -41,7 +42,7 @@ An AI agent that reads failed cash-on-delivery attempts (NDRs) from the Delliver
 - About 30–40 customer messages a minute: Sarvam calls are capped at `SARVAM_RATE_PER_MIN` (50); bursts wait in line. More needs a higher Sarvam limit.
 - One server process: to run several, the conversation lock and live updates must move into Postgres (advisory locks, LISTEN/NOTIFY).
 - Street names and numbers written as words ("five six zero ...") still reach Sarvam unmasked.
-- Hindi and Tamil wording awaits a native speaker's review. Other languages get a polite "English, Hindi or Tamil" reply.
+- Hindi, Tamil, Telugu and Kannada wording awaits a native speaker's review. Telugu and Kannada (added 25 Dec) are not covered by the model test. Other languages get a polite "we can write in English, Hindi, Tamil, Telugu or Kannada" reply.
 - Every sandbox test NDR has the same phone, so a STOP in one test chat silences later test NDRs on that tenant.
 - Open client questions (rebooking after a booking, slot hours, default brand rules) are in the discovery note, section 7; the safe defaults are in use.
 

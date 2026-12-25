@@ -44,7 +44,7 @@ Measured in the console from day 1 (eval conversations excluded):
 
 **In scope (built):**
 - Intake by polling into a prioritised backlog; openers paced to what the TMS absorbs.
-- A WhatsApp-style web chat (WebSockets) in English, Hindi, Hinglish and Tamil, one opener per reason; the graders' eval hooks reach the same engine.
+- A WhatsApp-style web chat (WebSockets) in English, Hindi, Hinglish and Tamil, one opener per reason; replies in Telugu or Kannada when the customer writes in them or asks; the graders' eval hooks reach the same engine.
 - Outcomes: new slot; address fix with pincode check; prepaid with the payment link; RTO after a yes; STOP. Every write is read back first.
 - One reminder after silence, then the desk. Anything out of scope goes to the desk.
 - One rate-limited, prioritised, idempotent TMS write queue per key.

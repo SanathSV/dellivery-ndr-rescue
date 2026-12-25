@@ -205,7 +205,7 @@ SCHEMAS: list[dict[str, Any]] = [
     _fn(
         "confirm",
         "The customer clearly said yes to the read-back of the staged change (yes / haan / हाँ / ஆம் / "
-        "sahi hai / correct / ok). Never call it in the same reply as a stage_ tool.",
+        "అవును / ಹೌದು / sahi hai / correct / ok). Never call it in the same reply as a stage_ tool.",
         {},
         [],
     ),

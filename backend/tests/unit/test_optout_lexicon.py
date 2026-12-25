@@ -11,6 +11,7 @@ from app.rules.optout import looks_like_opt_out
 @pytest.mark.parametrize("text", [
     "stop bhejna band karo", "please stop messaging me", "don't text me again", "message mat bhejo",
     "मुझे और मैसेज मत भेजो", "எனக்கு மெசேஜ் அனுப்ப வேண்டாம்", "unsubscribe",
+    "దయచేసి మెసేజ్ పంపకండి", "ನನಗೆ ಮೆಸೇಜ್ ಕಳುಹಿಸಬೇಡಿ",
 ])
 def test_reworded_opt_outs(text):
     assert looks_like_opt_out(text)

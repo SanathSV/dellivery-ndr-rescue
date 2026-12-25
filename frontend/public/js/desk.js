@@ -20,7 +20,7 @@
     high_value: "High value", no_reply: "No reply", "went_silent_at:readback": "Silent at read-back",
     "went_silent_at:chat": "Went silent", wrote_after_close: "Wrote after close", not_serviceable: "Pincode not served",
   };
-  const LANG = { en: "English", hinglish: "Hinglish", hi: "Hindi", ta: "Tamil" };
+  const LANG = { en: "English", hinglish: "Hinglish", hi: "Hindi", ta: "Tamil", te: "Telugu", kn: "Kannada" };
   const TABS = [["queue", "Queue"], ["live", "Live"], ["waiting", "Waiting"], ["done", "Done"], ["all", "All"]];
   const BOOK = { reattempt: "Re-attempt", address: "New address", prepaid: "Prepaid", rto: "Return (RTO)" };
 
@@ -258,10 +258,17 @@
 
   function conversationProgress(d) {
     clearTimeout(timers.progress);
-    const outcome = { returned: "RTO", booked: "Reattempt booked", closed: "Closed", opted_out: "Opted out" }[d.state];
+    const atDesk = d.state === "desk" && d.desk_reason === "change_after_write";
+    const receipt = atDesk && (d.timeline || []).findLast(event =>
+      event.conversation_id === d.conversation_id && event.type === "desk_item_created" &&
+      event.data?.reason === "change_after_write");
+    const landed = atDesk && d.booking?.settled === "done" && d.booking.landed?.action;
+    const writtenOutcome = landed ? (landed === "rto" ? "RTO" : "Reattempt booked") : null;
+    const outcome = writtenOutcome || { returned: "RTO", booked: "Reattempt booked", closed: "Closed", opted_out: "Opted out" }[d.state];
     const messages = d.messages;
     let sent, reply, answered;
     for (const message of messages) {
+      if (receipt && Date.parse(message.at) > Date.parse(receipt.at)) break;
       if (message.from === "bot" || message.from === "agent") {
         sent = message;
         reply = null;
@@ -271,11 +278,11 @@
       }
     }
     // A closing acknowledgement does not start another reply window.
-    if (outcome && !reply && answered) {
+    if ((outcome || atDesk) && !reply && answered) {
       sent = answered.sent;
       reply = answered.reply;
     }
-    const waiting = sent && !reply && !outcome && d.waiting_on === "customer";
+    const waiting = sent && !reply && !outcome && !atDesk && d.waiting_on === "customer";
     const bar = el("ol", { class: "delivery-progress", "aria-label": "Conversation progress" });
     function stage(label, value, status) {
       const caption = el("small", { text: value });
@@ -290,7 +297,11 @@
     stage("Received", reply ? NDR.time(reply.at) : "—", reply ? "complete" : "pending");
     const result = stage("Outcome", outcome || (d.state === "writing" ? "Booking…" : "Pending"), outcome ? "complete" : d.state === "writing" ? "current" : "pending");
 
-    if (d.state === "returned") result.parentElement.classList.add("rto");
+    if (outcome === "RTO") result.parentElement.classList.add("rto");
+    if (atDesk) {
+      bar.classList.add("with-handoff");
+      stage("Sent to desk", receipt ? NDR.time(receipt.at) : "Received", "complete desk-receipt");
+    }
 
     function updateWait() {
       const start = Date.parse(sent.at);

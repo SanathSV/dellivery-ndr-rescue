@@ -11,8 +11,9 @@ from app.live.hub import DESK, Hub, conversation_topic
 from app.templates.messages import TEMPLATES
 
 CASH_ONLY = sorted(k for k in TEMPLATES if k.endswith(".cash_only"))
-LANGS = ("en", "hinglish", "hi", "ta")
-ONLINE_WORDS = ("online", "link", "upi", "card", "prepaid", "pay now", "ऑनलाइन", "लिंक", "ஆன்லைன", "இணைப்ப")  # Tamil stems
+LANGS = ("en", "hinglish", "hi", "ta", "te", "kn")
+ONLINE_WORDS = ("online", "link", "upi", "card", "prepaid", "pay now", "ऑनलाइन", "लिंक", "ஆன்லைன", "இணைப்ப",  # Tamil stems
+                "ఆన్లైన్", "లింక్", "ಆನ್ಲೈನ್", "ಲಿಂಕ್")
 
 
 def test_every_cod_message_has_a_cash_only_twin_in_every_language():

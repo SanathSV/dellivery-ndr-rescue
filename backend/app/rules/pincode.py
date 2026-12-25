@@ -81,7 +81,8 @@ def resolve(arg: str | None, mapping: dict[str, str]) -> PincodeArg:
     return PincodeArg(tuple(unique), value, None)
 
 
-_CUE = re.compile(r"(?:pin\s*-?\s*code|pincode|pin|zip|पिन\s*कोड|पिनकोड|பின்\s*கோடு|பின்கோடு)\s*(?:no\.?|number)?\s*[:\-]?\s*",
+_CUE = re.compile(r"(?:pin\s*-?\s*code|pincode|pin|zip|पिन\s*कोड|पिनकोड|பின்\s*கோடு|பின்கோடு|పిన్\s*కోడ్|ಪಿನ್\s*ಕೋಡ್)"
+                  r"\s*(?:no\.?|number)?\s*[:\-]?\s*",
                   re.IGNORECASE)
 
 

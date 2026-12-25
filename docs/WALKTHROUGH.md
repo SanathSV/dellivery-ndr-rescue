@@ -37,7 +37,8 @@ what changes. Own it; no jargon.
 | Sarvam with masking | A self-hosted model | Fast to pilot; self-hosting is the post-pilot answer for legal |
 | One server process | Several from day 1 | Simple and safe locking; the path to more servers is known |
 | Desk for high-value, unclear, abusive and silent cases | The bot handles everything | A person decides where a mistake costs most |
-| Cut: voice calls, a settings page, Telugu/Kannada, multi-shipment chats | Building them half-done | Four days; the graded flows came first |
+| Cut: voice calls, a settings page, multi-shipment chats | Building them half-done | Four days; the graded flows came first |
+| Telugu and Kannada replies, untested by the model test | Waiting for a reviewed rollout | Bengaluru and Hyderabad customers write in them; the safety word lists cover both, the wording still needs a native speaker |
 
 ## 4. Week-1 rollout
 

@@ -160,10 +160,10 @@ def resolve_date(now: datetime, day_offset: int | None = None, iso_date: str | N
 # ---------------------------------------------------------------------------
 # Words customers use for days and slots (cross-checks; the model does the
 # primary extraction). Latin and Devanagari phrases must match whole tokens;
-# Tamil tokens may carry suffixes (நாளைக்கு = நாளை + க்கு), so prefixes count.
+# Tamil, Telugu and Kannada tokens may carry suffixes (நாளைக்கு = நாளை + க்கு, ನಾಳೆಗೆ), so prefixes count.
 
 _TOKEN_SPLIT = re.compile(r"[\s,.!?;:।()\"'“”‘’\-]+")
-_TAMIL = re.compile(r"[\u0B80-\u0BFF]")
+_TAMIL = re.compile(r"[\u0B80-\u0BFF\u0C00-\u0CFF]")  # Tamil, Telugu, Kannada: prefixes count
 
 _DAY_PHRASES: list[tuple[str, int]] = [
     ("day after tomorrow", 2),
@@ -192,6 +192,17 @@ _DAY_PHRASES: list[tuple[str, int]] = [
     ("நாளை", 1),
     ("இன்று", 0),
     ("இன்னைக்கு", 0),
+    ("ఎల్లుండి", 2),
+    ("రేపు", 1),
+    ("రేపటి", 1),
+    ("ఈరోజు", 0),
+    ("ఈ రోజు", 0),
+    ("ఇవాళ", 0),
+    ("ನಾಳಿದ್ದು", 2),
+    ("ನಾಡಿದ್ದು", 2),
+    ("ನಾಳೆ", 1),
+    ("ಇವತ್ತು", 0),
+    ("ಇಂದು", 0),
 ]
 
 _SLOT_PHRASES: list[tuple[str, str]] = [
@@ -215,6 +226,15 @@ _SLOT_PHRASES: list[tuple[str, str]] = [
     ("மாலை", "evening"),
     ("சாயங்காலம்", "evening"),
     ("சாயந்திரம்", "evening"),
+    ("ఉదయ", "morning"),
+    ("పొద్దున", "morning"),
+    ("మధ్యాహ్న", "afternoon"),
+    ("సాయంత్ర", "evening"),
+    ("సాయంకాల", "evening"),
+    ("ಬೆಳಿಗ್ಗೆ", "morning"),
+    ("ಬೆಳಗ್ಗೆ", "morning"),
+    ("ಮಧ್ಯಾಹ್ನ", "afternoon"),
+    ("ಸಂಜೆ", "evening"),
 ]
 
 _WEEKDAY_PHRASES: list[tuple[str, int]] = [
@@ -232,6 +252,10 @@ _WEEKDAY_PHRASES: list[tuple[str, int]] = [
     # Tamil stems: the full forms change before -கிழமை (வியாழன் -> வியாழக்கிழமை).
     *[(n, i) for i, n in enumerate(
         ["திங்க", "செவ்வாய்", "புதன்", "வியாழ", "வெள்ளி", "சனி", "ஞாயி"])],
+    *[(n, i) for i, n in enumerate(
+        ["సోమవార", "మంగళవార", "బుధవార", "గురువార", "శుక్రవార", "శనివార", "ఆదివార"])],
+    *[(n, i) for i, n in enumerate(
+        ["ಸೋಮವಾರ", "ಮಂಗಳವಾರ", "ಬುಧವಾರ", "ಗುರುವಾರ", "ಶುಕ್ರವಾರ", "ಶನಿವಾರ", "ಭಾನುವಾರ"])],
 ]
 
 

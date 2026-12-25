@@ -64,7 +64,7 @@ def test_template_is_written_in_its_language(t, lang):
 def test_openers_are_short_and_leave_stop_out(lang):
     """25 Dec (user): the first message doesn't mention STOP and stays short. STOP still works at any
     time (CONV-09); the reminders and the chat page still mention it."""
-    cap = 330 if lang == "ta" else 300  # Tamil words are longer in characters
+    cap = 330 if lang in ("ta", "te", "kn") else 300  # Tamil, Telugu and Kannada words are longer in characters
     for t in m.TEMPLATES:
         if t.startswith("opener."):
             text = m.render(t, lang, **VALUES).text
@@ -83,6 +83,8 @@ def test_templates_contain_no_hardcoded_numbers():
         ("hinglish", "Thu 24 Dec, subah (9–12 baje)"),
         ("hi", "गुरुवार 24 दिसंबर, सुबह (9–12 बजे)"),
         ("ta", "வியாழன் 24 டிசம்பர், காலை (9–12 மணி)"),
+        ("te", "గురువారం 24 డిసెంబర్, ఉదయం (9–12 గంటలు)"),
+        ("kn", "ಗುರುವಾರ 24 ಡಿಸೆಂಬರ್, ಬೆಳಿಗ್ಗೆ (9–12 ಗಂಟೆ)"),
     ],
 )
 def test_format_slot(lang, expected):
@@ -125,7 +127,8 @@ def test_every_reason_in_the_data_has_an_opener_that_core_can_fill(ndr_events):
 
 @pytest.mark.parametrize("t", [t for t in m.TEMPLATES if t.startswith("readback.")])
 def test_every_readback_asks_for_a_yes_or_no(t):
-    words = {"en": "yes or no", "hinglish": "Haan ya nahi", "hi": "हाँ या नहीं", "ta": "ஆம் அல்லது இல்லை"}
+    words = {"en": "yes or no", "hinglish": "Haan ya nahi", "hi": "हाँ या नहीं", "ta": "ஆம் அல்லது இல்லை",
+             "te": "అవును లేదా కాదు", "kn": "ಹೌದು ಅಥವಾ ಇಲ್ಲ"}
     for lang in m.LANGUAGES:
         assert words[lang] in m.TEMPLATES[t][lang], (t, lang)
 
@@ -145,6 +148,8 @@ def test_the_payment_link_and_the_ops_contact_always_reach_the_customer():
         ("hinglish", "Flat 302, Shanti Apartments, Sector 21, SBI ATM ke paas, Pune 411021"),
         ("hi", "Flat 302, Shanti Apartments, Sector 21, SBI ATM के पास, Pune 411021"),
         ("ta", "Flat 302, Shanti Apartments, Sector 21, SBI ATM அருகில், Pune 411021"),
+        ("te", "Flat 302, Shanti Apartments, Sector 21, SBI ATM దగ్గర, Pune 411021"),
+        ("kn", "Flat 302, Shanti Apartments, Sector 21, SBI ATM ಹತ್ತಿರ, Pune 411021"),
     ],
 )
 def test_format_address(lang, expected):
@@ -196,7 +201,8 @@ def test_reminders_only_need_what_core_fills():
 
 
 def test_the_readback_reminder_asks_for_a_yes_or_no():
-    words = {"en": "yes or no", "hinglish": "Haan ya nahi", "hi": "हाँ या नहीं", "ta": "ஆம் அல்லது இல்லை"}
+    words = {"en": "yes or no", "hinglish": "Haan ya nahi", "hi": "हाँ या नहीं", "ta": "ஆம் அல்லது இல்லை",
+             "te": "అవును లేదా కాదు", "kn": "ಹೌದು ಅಥವಾ ಇಲ್ಲ"}
     for lang in m.LANGUAGES:
         assert words[lang] in m.TEMPLATES["reminder.readback"][lang], lang
 

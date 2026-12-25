@@ -31,7 +31,7 @@ _NEAR_BEFORE = re.compile(r"^(?:landmark\s*(?:is\s*)?[:\-]?|near(?:\s*by)?|close
 _NEAR_AFTER = re.compile(
     r"\s*(?:\bke\s+(?:paas|pass|pas|nazdeek|najdeek|nazdik|najdik)(?:\s+(?:mein|me|hai))?"
     r"|के\s+(?:पास|नज़दीक|नजदीक)(?:\s+(?:में|है))?"
-    r"|அருகில்|அருகே|பக்கத்தில்|கிட்ட)$",
+    r"|அருகில்|அருகே|பக்கத்தில்|கிட்ட|దగ్గర|పక్కన|ಹತ್ತಿರ|ಪಕ್ಕ|ಬಳಿ)$",
     re.IGNORECASE,
 )
 _EDGES = " \t\n,.;:-–—"

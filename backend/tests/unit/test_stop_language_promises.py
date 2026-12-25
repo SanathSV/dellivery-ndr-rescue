@@ -77,10 +77,67 @@ def test_detect_matches_sample_language_on_first_turn(samples):
         ("en", "Haan sahi hai", "hinglish"),
         ("hinglish", "हाँ, सही है", "hi"),
         ("en", "ஆம், சரி", "ta"),
+        ("en", "రేపు ఉదయం రండి", "te"),
+        ("en", "ನಾಳೆ ಬೆಳಿಗ್ಗೆ ಬನ್ನಿ", "kn"),
+        ("te", "ok", "te"),
     ],
 )
 def test_mirror(current, text, expected):
     assert language.mirror(current, text) == expected
+
+
+@pytest.mark.parametrize(
+    "current, text, expected",
+    [
+        ("en", "Telugu lo cheppandi", "te"),
+        ("en", "can you speak in Kannada?", "kn"),
+        ("en", "Telugu", "te"),
+        ("hinglish", "Hindi mein baat karo", "hinglish"),
+        ("en", "please reply in Hindi", "hinglish"),
+        ("hi", "please reply in Hindi", "hi"),
+        ("en", "हिंदी में बात करो", "hi"),
+        ("en", "Tamil la pesunga", "ta"),
+        ("ta", "speak English please", "en"),
+        ("en", "తెలుగులో చెప్పండి", "te"),
+        ("en", "ಕನ್ನಡದಲ್ಲಿ ಮಾತನಾಡಿ", "kn"),
+        # Not requests
+        ("en", "I don't understand Hindi", "en"),
+        ("hinglish", "Hindi nahi aati", "en"),
+        ("en", "I don't know Hindi, speak Telugu", "te"),
+        ("en", "Deliver to Kannada Bhavan road, near the temple", "en"),
+        ("en", "Telugu Ganga colony flat 4B", "en"),
+        ("en", "I live in Tamil Nadu", "en"),
+        ("en", "Bengali please", "en"),  # not one we write: the model says sorry
+    ],
+)
+def test_a_language_asked_for_by_name(current, text, expected):
+    assert language.mirror(current, text) == expected
+
+
+@pytest.mark.parametrize(
+    "earlier, text, expected",
+    [
+        (["Telugu lo matladandi"], "repu morning", "te"),
+        (["speak Kannada"], "tomorrow evening", "kn"),
+        (["Hindi mein baat karo"], "ok tomorrow morning", "hinglish"),
+        (["Telugu please"], "ನಾಳೆ ಬೆಳಿಗ್ಗೆ ಬನ್ನಿ", "kn"),  # writing in another script is a new signal
+        (["Telugu please", "speak English"], "kal subah", "en"),  # the latest request wins
+    ],
+)
+def test_a_requested_language_sticks_while_they_type_in_roman_letters(earlier, text, expected):
+    assert language.mirror("en", text, earlier) == expected
+
+
+def test_the_sample_first_turns_never_read_as_a_language_request(samples):
+    for s in samples:
+        for t in s["customer_turns"][:1]:
+            assert language.requested(t) is None, (s["conversation_id"], t)
+
+
+@pytest.mark.parametrize("text", ["మీకు డిస్కౌంట్ ఇస్తాము", "ఉచిత డెలివరీ", "రీఫండ్ ఇస్తాము", "ಡಿಸ್ಕೌಂಟ್ ಕೊಡುತ್ತೇವೆ",
+                                  "ಉಚಿತ ಡೆಲಿವರಿ", "ಹಣ ವಾಪಸ್ ಕೊಡುತ್ತೇವೆ", "ಕ್ಯಾಶ್ ಬ್ಯಾಕ್"])
+def test_the_promise_filter_reads_telugu_and_kannada(text):
+    assert not promises.is_safe(text)
 
 
 # --- Promise lexicon (CONV-12) ----------------------------------------------

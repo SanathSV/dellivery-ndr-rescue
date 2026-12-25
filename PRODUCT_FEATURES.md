@@ -238,6 +238,8 @@ Then send the reason-specific opener.
 - After the first customer reply, mirror the customer's language **and script** (Devanagari or Tamil script when they use it).
 - Never infer language from a name. If the brand doesn't allow a language, use the brand's fallback language.
 
+*Changed 25 Dec 2026 (user):* Telugu and Kannada were added "just in case": the bot replies in them (model text and every fixed message) when the customer writes in Telugu or Kannada script or asks for a language by name ("Telugu lo cheppandi", "speak in Kannada", also "Hindi mein baat karo" or "reply in Tamil"). A language asked for by name sticks while the customer types in Roman letters; "I don't know Hindi" is not a request. Openers stay in en / hi / hinglish / ta (the sandbox and the city map know no other). The promise, booking-claim and opt-out word lists cover both languages. Not covered by the model test; the wording needs a native speaker's review, like Hindi and Tamil.
+
 **CONV-04 Message templates (M).** A dictionary keyed by `(message_type, language[, tone])`, covering en, hi (Devanagari), hinglish and ta:
 
 | Message type | Variants |

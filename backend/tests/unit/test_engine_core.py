@@ -319,3 +319,23 @@ def test_the_model_gets_the_time_of_the_last_attempt_and_nothing_else_about_it()
     assert "- last delivery attempt: Saturday 19 Dec, 14:05 IST" in context
     assert "Kavya" not in context and "Pune" not in context  # no name, no city
     assert attempt_text(NDR.facts()) is None  # nothing known: no line at all
+
+
+async def test_a_language_asked_for_by_name_is_used_and_sticks():
+    """25 Dec (user): Telugu and Kannada, and any of our languages asked for by name. A request
+    stays in force while the customer types in Roman letters."""
+    core, llm = core_with(said("సరే, ఏ రోజు రావాలి?"), said(None, call("stage_reattempt", day_offset=1, slot="evening")))
+    state, _ = core.start(NDR)
+    await core.handle(NDR, state, "Telugu lo cheppandi")
+    assert state.language == "te" and "Telugu" in llm.requests[0][1]["content"]
+    out = await core.handle(NDR, state, "repu evening")
+    assert state.language == "te" and out.sent[0].template_id == "readback.reattempt.te"
+    assert "సాయంత్రం" in out.sent[0].text and "అవును లేదా కాదు" in out.sent[0].text
+
+
+async def test_kannada_script_gets_kannada_templates():
+    core, _ = core_with(said(None, call("stage_reattempt", day_offset=1, slot="morning")))
+    state, _ = core.start(NDR)
+    out = await core.handle(NDR, state, "ನಾಳೆ ಬೆಳಿಗ್ಗೆ ಬನ್ನಿ")
+    assert state.language == "kn" and out.sent[0].template_id == "readback.reattempt.kn"
+    assert "ಬೆಳಿಗ್ಗೆ" in out.sent[0].text

@@ -26,6 +26,12 @@ from app.rules.claims import find_claims, find_self_confirmation
         "இணைப்பு அனுப்பப்பட்டது",
         "ஆர்டர் ரத்து செய்யப்பட்டது",
         "பார்சல் திருப்பி அனுப்பப்படும்",
+        "మీ ఆర్డర్ బుక్ చేశాము",
+        "లింక్ పంపాము",
+        "ఆర్డర్ రద్దు చేశాము",
+        "ನಿಮ್ಮ ಆರ್ಡರ್ ಬುಕ್ ಆಗಿದೆ",
+        "ಲಿಂಕ್ ಕಳುಹಿಸಲಾಗಿದೆ",
+        "ವಿಳಾಸ ಬದಲಾಯಿಸಲಾಗಿದೆ",
     ],
 )
 def test_claims_of_phase_2_actions_are_caught(text):
@@ -43,6 +49,10 @@ def test_claims_of_phase_2_actions_are_caught(text):
         "Kripya apna pincode bhejiye",
         "क्या आप ऑनलाइन भुगतान करना चाहेंगे?",
         "உங்கள் பின்கோடு அனுப்புங்கள்",
+        "మీ పిన్ కోడ్ పంపండి",
+        "ఏ రోజు వీలవుతుంది?",
+        "ನಿಮ್ಮ ಪಿನ್ ಕೋಡ್ ಕಳುಹಿಸಿ",
+        "ಯಾವ ದಿನ ಅನುಕೂಲ?",
     ],
 )
 def test_ordinary_questions_are_not_claims(text):

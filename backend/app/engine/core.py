@@ -123,6 +123,11 @@ class ConversationCore:
         self.bot_reasons = tuple(bot_reasons)
         self.ops_contact = ops_contact
 
+    @staticmethod
+    def _earlier(state: ConvState) -> list[str]:
+        """The customer's messages before the one just added (a language asked for by name sticks)."""
+        return [m.text for m in state.messages[:-1] if m.role == "customer"]
+
     # --- start ------------------------------------------------------------------------
 
     def start(self, ndr: NdrView, booked: Stage | None = None,
@@ -174,12 +179,12 @@ class ConversationCore:
         reworded = not is_stop(text) and quiet_bot and looks_like_opt_out(text)
         if is_stop(text) or reworded:
             if reworded:
-                state.language = rules_language.mirror(state.language, text)  # answer in their words' language
+                state.language = rules_language.mirror(state.language, text, self._earlier(state))  # their words' language
             state.status, state.staged = "opted_out", None
             r = render("optout_confirmed", state.language)
             return TurnOutput([self._bot(state, ndr, r.text, r.template_id)], OptOut())
 
-        state.language = rules_language.mirror(state.language, text)
+        state.language = rules_language.mirror(state.language, text, self._earlier(state))
 
         if paused:
             return TurnOutput([])  # the agent replies (OPS-04)

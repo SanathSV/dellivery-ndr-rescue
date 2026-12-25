@@ -10,9 +10,10 @@ is that no digits from customer text reach the model. So:
   ("Thursday, day_offset 1"), never the customer's digits.
 
 Only clear date shapes count, so address numbers stay [N#]:
-- a day with a month word: "24 dec", "24th of December", "Dec 24", "२४ दिसंबर", "24 டிசம்பர்"
+- a day with a month word: "24 dec", "24th of December", "Dec 24", "२४ दिसंबर", "24 டிசம்பர்",
+  "24 డిసెంబర్", "24 ಡಿಸೆಂಬರ್"
 - day/month with a separator: "24/12", "24-12-2026"
-- a day with "tarikh" / "तारीख" / "தேதி": "25 tarikh"
+- a day with "tarikh" / "तारीख" / "தேதி" / "తేదీ" / "ತಾರೀಖು": "25 tarikh"
 - a bare ordinal ("25th") only if that day of the month is within the next 14 days
   and the next word is not an address word ("2nd Cross", "25th Main").
 """
@@ -42,11 +43,24 @@ for i, names in enumerate([
 ], start=1):
     for n in names:
         _MONTHS[n] = i
+for i, names in enumerate([  # Telugu, then Kannada (25 Dec)
+    ["జనవరి"], ["ఫిబ్రవరి"], ["మార్చి", "మార్చ్"], ["ఏప్రిల్"], ["మే"], ["జూన్"], ["జూలై", "జులై"],
+    ["ఆగస్టు", "ఆగస్ట్"], ["సెప్టెంబర్", "సెప్టెంబరు"], ["అక్టోబర్", "అక్టోబరు"], ["నవంబర్", "నవంబరు"],
+    ["డిసెంబర్", "డిసెంబరు"],
+], start=1):
+    for n in names:
+        _MONTHS[n] = i
+for i, names in enumerate([
+    ["ಜನವರಿ"], ["ಫೆಬ್ರವರಿ"], ["ಮಾರ್ಚ್"], ["ಏಪ್ರಿಲ್"], ["ಮೇ"], ["ಜೂನ್"], ["ಜುಲೈ"], ["ಆಗಸ್ಟ್"],
+    ["ಸೆಪ್ಟೆಂಬರ್"], ["ಅಕ್ಟೋಬರ್"], ["ನವೆಂಬರ್"], ["ಡಿಸೆಂಬರ್"],
+], start=1):
+    for n in names:
+        _MONTHS[n] = i
 
 _MONTH_ALT = "|".join(sorted((re.escape(m) for m in _MONTHS), key=len, reverse=True))
 _ORD = r"(?:st|nd|rd|th)"
 # A month word must not run on into a longer word ("mar" in "market", "மே" in "மேலும்").
-_MONTH = rf"(?P<month>{_MONTH_ALT})(?![a-z\u0900-\u097F\u0B80-\u0BFF])\.?"
+_MONTH = rf"(?P<month>{_MONTH_ALT})(?![a-z\u0900-\u097F\u0B80-\u0BFF\u0C00-\u0CFF])\.?"
 _ADDRESS_WORDS = r"(?:cross|main|road|rd|street|floor|lane|block|sector|avenue|ave|phase|stage|ward|flat|house|plot|apartment|tower|wing|gali|marg|nagar)"
 
 _PATTERNS = [
@@ -57,7 +71,8 @@ _PATTERNS = [
     # 24/12, 24-12-2026, 24.12.26 (day first, as written in India)
     re.compile(r"(?<![\d/.-])(?P<day>\d{1,2})[/.-](?P<mon>\d{1,2})(?:[/.-](?P<year>\d{2,4}))?(?![\d/.-])"),
     # 25 tarikh / 25 तारीख / 25 ஆம் தேதி
-    re.compile(r"(?<!\d)(?P<day>\d{1,2})\s*(?:tarikh|tareekh|tarik|तारीख़|तारीख|ஆம்\s*தேதி|தேதி)", re.IGNORECASE),
+    re.compile(r"(?<!\d)(?P<day>\d{1,2})\s*(?:tarikh|tareekh|tarik|तारीख़|तारीख|ஆம்\s*தேதி|தேதி"
+               r"|వ?\s*తేదీ|తారీఖు|(?:ನೇ\s*)?(?:ತಾರೀಖು|ತಾರೀಕು|ದಿನಾಂಕ))", re.IGNORECASE),
     # a bare ordinal: 25th (checked against the calendar below)
     re.compile(rf"(?<!\d)(?P<day>\d{{1,2}}){_ORD}(?![a-z])(?!\s*{_ADDRESS_WORDS}\b)", re.IGNORECASE),
 ]

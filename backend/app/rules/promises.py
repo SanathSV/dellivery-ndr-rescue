@@ -39,7 +39,7 @@ _LATIN_PATTERNS = [
 ]
 _LATIN = [re.compile(p, re.IGNORECASE) for p in _LATIN_PATTERNS]
 
-# Devanagari and Tamil: plain substrings (no reliable word boundaries).
+# Devanagari, Tamil, Telugu and Kannada: plain substrings (no reliable word boundaries).
 _NATIVE_TERMS = [
     "छूट",
     "छुट",
@@ -65,6 +65,36 @@ _NATIVE_TERMS = [
     "டிஸ்கவுண்ட்",
     "விலை குறை",
     "சலுகை",
+    # Telugu (25 Dec)
+    "డిస్కౌంట్",
+    "డిస్కౌంటు",
+    "తగ్గింపు",
+    "రాయితీ",
+    "ఉచిత",
+    "ఫ్రీ",
+    "రీఫండ్",
+    "రిఫండ్",
+    "డబ్బు తిరిగి",
+    "డబ్బులు తిరిగి",
+    "డబ్బు వాపస",
+    "క్యాష్\u200cబ్యాక్",
+    "క్యాష్బ్యాక్",
+    "క్యాష్ బ్యాక్",
+    "ధర తగ్గ",
+    # Kannada (25 Dec)
+    "ಡಿಸ್ಕೌಂಟ್",
+    "ರಿಯಾಯಿತಿ",
+    "ಉಚಿತ",
+    "ಫ್ರೀ",
+    "ರೀಫಂಡ್",
+    "ರಿಫಂಡ್",
+    "ಮರುಪಾವತಿ",
+    "ಹಣ ವಾಪಸ್",
+    "ಹಣ ಹಿಂದಿರುಗಿಸ",
+    "ಕ್ಯಾಶ್\u200cಬ್ಯಾಕ್",
+    "ಕ್ಯಾಶ್ಬ್ಯಾಕ್",
+    "ಕ್ಯಾಶ್ ಬ್ಯಾಕ್",
+    "ಬೆಲೆ ಕಡಿ",
 ]
 
 

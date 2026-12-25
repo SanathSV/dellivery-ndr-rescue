@@ -42,7 +42,8 @@ SERVED = ("pacer", "http", "web")
 DEFAULT_THRESHOLD = 1500  # only when no brand store is wired (tests); the app passes HIGH_VALUE_THRESHOLD
 NO_MATCH = "That AWB and phone number don't match. Check the AWB on your parcel or SMS, and the last 4 digits."
 READBACKS = ("readback.", "reminder.readback.")
-YES_NO = {"en": ("Yes", "No"), "hinglish": ("Haan", "Nahi"), "hi": ("हाँ", "नहीं"), "ta": ("ஆம்", "இல்லை")}
+YES_NO = {"en": ("Yes", "No"), "hinglish": ("Haan", "Nahi"), "hi": ("हाँ", "नहीं"), "ta": ("ஆம்", "இல்லை"),
+          "te": ("అవును", "కాదు"), "kn": ("ಹೌದು", "ಇಲ್ಲ")}
 # What the customer is shown about the conversation (never the internal state names).
 CUSTOMER_STATE = {"active": "open", "awaiting_confirm": "open", "writing": "confirming", "desk": "team",
                   "handoff_pending": "team", "booked": "done", "returned": "done", "closed": "done",

@@ -335,3 +335,14 @@ button:focus-visible, a:focus-visible { outline: 3px solid #39895e; outline-offs
   .delivery-progress li { padding-inline: 4px; column-gap: 3px; }
   .delivery-progress small { grid-column: 1/-1; }
 }
+
+.delivery-progress.with-handoff { grid-template-columns: 1fr 1.4fr 1fr 1.1fr auto; }
+.delivery-progress .desk-receipt {
+  border: 0; border-radius: 5px; background: #e2f2e4; color: #194835;
+  padding: 2px 8px;
+}
+.delivery-progress .desk-receipt small { color: #315e40; }
+@media (max-width: 720px) {
+  .delivery-progress.with-handoff { grid-template-columns: 1fr 1.4fr 1fr 1.1fr; row-gap: 4px; }
+  .delivery-progress .desk-receipt { grid-column: 1/-1; justify-self: start; display: flex; align-items: center; gap: 5px; }
+}
