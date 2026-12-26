@@ -6,9 +6,9 @@ An AI agent that reads failed cash-on-delivery attempts (NDRs) from the Delliver
 
 | Page | Link | How to use it |
 |---|---|---|
-| **Home** (start here) | https://india-ai-open.web.app | Links to both pages |
-| Customer chat | https://india-ai-open.web.app/chat | Enter the AWB and the last 4 digits of the phone (the desk's **+ Test NDR** gives you both) |
-| Desk console | https://india-ai-open.web.app/desk | Any name and the desk password "India26" |
+| **Home** (start here) | https://40-192-20-69.sslip.io | Links to both pages |
+| Desk console | https://40-192-20-69.sslip.io/desk | Any name and the desk password **"India26"** |
+| Customer chat | https://40-192-20-69.sslip.io/chat | Enter the AWB and the last 4 digits of the phone (the desk's **+ Test NDR** gives you both) |
 | API and eval hooks | https://40-192-20-69.sslip.io | `POST /api/eval/conversations`, `POST /api/eval/conversations/{id}/messages` |
 
 The same pages are mirrored at https://india-ai-open.web.app and call the same server.
@@ -53,7 +53,11 @@ Against the problem statement (M = mandatory, G = good to have). "Done" means it
 
 ## Architecture
 
-See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the diagram, one NDR end to end, the data model and the trade-offs. In short:
+See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the diagram, one NDR end to end, the data model and the trade-offs.
+
+[![Hand-drawn system diagram](docs/design-diagram.png)](docs/design-diagram.png)
+
+In short:
 
 - **Code decides, the model talks.** The model only chooses tools (stage a re-attempt, an address, prepaid, a return; confirm; opt out; hand to the desk). Code checks dates, slots and pincodes, writes every fixed message (openers, read-backs, "booked", payment link) from templates in four languages, and blocks any reply that promises a refund or discount.
 - **Nothing is written without a yes.** A staged change is read back; only the customer's yes queues the TMS write.

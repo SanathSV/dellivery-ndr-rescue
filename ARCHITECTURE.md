@@ -46,11 +46,32 @@ flowchart LR
   HUB --> OPS
 ```
 
-My first design sketch (21 Dec), before any code:
+### My hand-drawn diagram
 
-![First design sketch](docs/design-sketch.png)
+How I think about the system, drawn in Excalidraw ([editable version](https://excalidraw.com/#json=8qZWxkWJjKx8TDonbs4My,B2hb3X9uA6kGa23k6eI30w)). Click the image for full size.
 
-What changed from the sketch while building: openers are fixed messages per reason and language (code, not the model); a silent customer gets one reminder before the desk; the outcomes include a return to the seller (RTO); and the safety steps (masking, STOP in code, the promise filter, a read-back before every write) sit between the customer and the model.
+[![Hand-drawn system diagram](docs/design-diagram.png)](docs/design-diagram.png)
+
+Where each box lives in the code (under `backend/app/`):
+
+| On the drawing | In the code |
+|---|---|
+| ADAPTER (switch), FAKE TMS / REAL TMS | `tms/client.py`; `tms/registry.py` gives one client per key (ours, a judge's, or the fake in `tms/fake.py`) |
+| PRIORITY QUEUE / rate limiter per minute | `tms/queue.py`, `limiter.py` (26 of the TMS's 30 a minute per key) |
+| POLLS, GETS NDR, READ all NDRs and prioritize | `intake/feed.py` |
+| MESSAGING QUEUE (don't send 2k openers at once) | `intake/pacer.py` |
+| SEEKS pincode, cache | `tms/pincodes.py` |
+| AI (MASKING), AI and its tools | `rules/masking.py`; `agent/harness.py`, `agent/tools.py` |
+| FIXED opener statement, based on NDR reason | `templates/messages.py` |
+| SWITCH when admin takes over, ADMIN dashboard, BACKEND STATS | `api/desk.py`, `desk/metrics.py`, `frontend/public/desk.html` |
+| NO RESPONSE after a threshold, sent to admin | `rules/silence.py`, `engine/escalation.py` |
+| P3 (a 5xx: did the TMS take the write or not?) | `tms/queue.py`: the verify read of the shipment |
+| ASYNC + websockets, WEBSITE | `live/`, `frontend/public/chat.html` |
+| FLOW test, MODEL test, EVAL (JUDGE) | `eval/run_flow_test.py`, `eval/run_model_test.py`, `api/eval.py` |
+
+Not on the drawing, but in the build: a silent customer gets one reminder before the desk; a return to the seller (RTO) is a fourth option; every change is read back and only the customer's yes writes it; STOP is matched in code before the model sees the message; replies that promise a refund or discount are blocked.
+
+My first sketch, from 21 Dec before any code, is in [`docs/design-sketch.png`](docs/design-sketch.png).
 
 ## 2. One NDR, end to end (paths under `backend/app/`)
 

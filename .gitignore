@@ -21,3 +21,11 @@ dist/
 # deploy keys
 *.pem
 *.tgz
+
+# test output (model test / rehearsal --out files can hold conversation text)
+results*.json
+*.log
+
+# OS clutter
+.DS_Store
+Thumbs.db
