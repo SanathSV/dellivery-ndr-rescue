@@ -277,7 +277,7 @@ def test_the_high_value_check_switched_off_for_a_brand(db_url):
         assert d["state"] == "active" and d["messages"] and d["brand_rules"]["high_value_check"] is False
         brands = {b["brand"]: b for b in c.get("/api/desk/brands", headers=h).json()["brands"]}
         assert brands["Wakefit"]["high_value_check"] is False and brands["Wakefit"]["high_value_threshold"] == 300.0
-        assert c.put("/api/desk/brands/Wakefit", headers=h, json={"high_value_check": "no"}).status_code == 422
+        assert c.put("/api/desk/brands/Wakefit", headers=h, json={"high_value_check": "maybe"}).status_code == 422  # "no" counts as false
 
 
 def test_prepaid_off_for_a_brand_through_the_console(db_url):

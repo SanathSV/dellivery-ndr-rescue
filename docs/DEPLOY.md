@@ -121,10 +121,11 @@ The customer chat and the desk console are static files in `frontend/public/`. F
    DESK_PASSWORD=<a new password for the desk, not the dev one>
    DESK_TOKEN_SECRET=<a long random string>
    DEMO_NDR_ENABLED=true
-   CORS_ORIGINS=https://<project-id>.web.app,https://<project-id>.firebaseapp.com
+   CORS_ORIGINS=https://<project-id>.web.app,https://<project-id>.firebaseapp.com,https://<DOMAIN>
    ```
    Make each secret on your laptop with `backend/.venv/Scripts/python -c "import secrets; print(secrets.token_urlsafe(24))"`. Put the same lines in your laptop copy of `.env.prod`.
    - No `CORS_ORIGINS` (or a typo in it): the browser blocks every call from the pages and the live connection is refused.
+   - The server's own `https://<DOMAIN>` must be in the list too: Caddy serves the same pages there, and without it the live connection gets a 403 and the pages fall back to polling (found 26 Dec).
    - No `DESK_PASSWORD`: the desk routes don't exist (sign-in answers 404).
    - The next `bash deploy/deploy.sh` restarts the app with these settings. Without a deploy: `dc up -d`.
 

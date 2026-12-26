@@ -22,6 +22,31 @@
 .barcode { height: 5cqw; margin-top: 12%; background: repeating-linear-gradient(90deg,#26392b 0 2px,transparent 2px 4px,#26392b 4px 5px,transparent 5px 8px); }
 .arrows { position: absolute; bottom: 6%; left: 8%; font: bold 5cqw/1 monospace; }
 :focus-visible { outline: 3px solid #268369; outline-offset: 3px; }
+
+/* Pilot guide (26 Dec): how to try it, and whether the server is up */
+.pilot { width: min(1140px, 90%); margin: 0 auto clamp(40px, 8vh, 80px); padding-top: 34px; border-top: 1px solid #bdc8ba; }
+.pilot-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; flex-wrap: wrap; margin-bottom: 22px; }
+.kicker { margin: 0 0 6px; font-size: 13px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; color: #43784e; }
+.pilot h2 { margin: 0; font: 500 clamp(2rem, 3.6vw, 2.9rem)/1.05 Georgia, serif; letter-spacing: -.04em; }
+.status { display: inline-flex; align-items: center; gap: 9px; margin: 0; padding: 8px 14px; border-radius: 30px; background: #ebeee2; color: #4b6156; font-size: 14px; font-weight: 600; }
+.status i { width: 9px; height: 9px; border-radius: 50%; background: #9aa89d; }
+.status.up { background: #e3f3d0; color: #1f5a37; }
+.status.up i { background: #2f9a55; box-shadow: 0 0 0 4px #2f9a5533; animation: beat 2s ease-in-out infinite; }
+.status.down { background: #f8e3dc; color: #8a3a22; }
+.status.down i { background: #c8502c; }
+@keyframes beat { 50% { box-shadow: 0 0 0 7px #2f9a5511; } }
+@media (prefers-reduced-motion: reduce) { .status.up i { animation: none; } }
+.steps { list-style: none; counter-reset: step; display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin: 0; padding: 0; }
+.steps li { counter-increment: step; position: relative; display: flex; flex-direction: column; gap: 8px; padding: 22px 22px 20px; border-radius: 20px; background: #fffdf3; border: 1px solid #dfe3d4; }
+.steps li::before { content: counter(step); display: grid; place-items: center; width: 34px; height: 34px; margin-bottom: 6px; border-radius: 11px 11px 11px 3px; background: #dafa82; color: #194230; font-weight: 700; }
+.steps b { font-size: 18px; letter-spacing: -.02em; }
+.steps span { color: #4b6156; }
+.steps code { padding: 1px 7px; border-radius: 6px; background: #174b37; color: #dafa82; font: 600 14px/1.5 ui-monospace, Consolas, monospace; }
+.steps a { margin-top: auto; padding-top: 6px; color: #174b37; font-weight: 650; text-decoration: none; }
+.steps a:hover { text-decoration: underline; text-underline-offset: 4px; }
+.pilot-foot { margin: 18px 0 0; color: #4b6156; font-size: 14px; }
+.pilot-foot a { color: #174b37; font-weight: 600; }
+@media (max-width: 860px) { .steps { grid-template-columns: 1fr; } }
 @media(max-width:720px) {
   .spread { grid-template-columns: 1fr; gap: 32px; }
   .art { aspect-ratio: 1.8; }
