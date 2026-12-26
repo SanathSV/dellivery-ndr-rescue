@@ -82,13 +82,14 @@ class Pacer:
         max_openers: int = 0,
         new_only: bool = False,
         high_value_threshold: float = 1500.0,
-        quiet: QuietHours | None = None,
+        quiet: QuietHours | None | Callable[[], QuietHours | None] = None,
         clock: Clock | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         brand_rules: Callable[[str | None], Awaitable[BrandRules]] | None = None,
     ):
         """`open_conversation(ndr_pk)`: sends the opener. `to_desk(ndr_pk, reason)`: a desk item, no message.
-        `feed_ready`: set after the feed's first full read. `open_since()`: when the latest full read began."""
+        `feed_ready`: set after the feed's first full read. `open_since()`: when the latest full read began.
+        `quiet`: fixed quiet hours, or a function asked on every tick (the desk's switch, 26 Dec)."""
         if interval_s <= 0:
             raise ValueError("PACER_INTERVAL_S must be more than 0 seconds")
         self._sm = sessionmaker
@@ -138,7 +139,8 @@ class Pacer:
         """At most one opener. Returns what happened."""
         if self.max_openers and self.stats.openers >= self.max_openers:
             return CAPPED
-        if is_quiet(self.clock.now(), self.quiet):
+        quiet = self.quiet() if callable(self.quiet) else self.quiet
+        if is_quiet(self.clock.now(), quiet):
             return await self._pause(QUIET)
         if await self._pending_writes() > self.max_queue:
             return await self._pause(BACKPRESSURE)

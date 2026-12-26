@@ -33,6 +33,7 @@ from app.clock import Clock
 from app.config import Settings, get_settings
 from app.db import make_engine, make_sessionmaker
 from app.desk.brands import BrandBook
+from app.desk.quiet_hours import QuietHoursSwitch
 from app.engine.engine import Engine, EngineConfig
 from app.engine.escalation import make_escalation
 from app.engine.timers import SilenceTimers
@@ -88,15 +89,18 @@ def create_app(settings: Settings | None = None, *, agent: Agent | None = None,
         config = EngineConfig(turn_timeout_s=settings.turn_timeout_s, bot_reasons=settings.bot_reason_list,
                               ops_contact=settings.ops_contact, silence=silence)
         brands = BrandBook(sm, settings.high_value_threshold)
+        night = QuietHoursSwitch(sm, quiet)  # QUIET_HOURS, until the desk changes it
         engine = Engine(sm, queue, model, config, clock=clock, pincodes=pincodes, escalation=escalation,
                         brand_rules=brands.rules) if model is not None else None
         if engine is not None:
             engine.on_change = webstate.hub.changed  # the live pages (CH-01)
-        svc = Services(sm, registry, queue, engine, pincodes=pincodes, brands=brands)
+            engine.quiet_hours = night.current
+        svc = Services(sm, registry, queue, engine, pincodes=pincodes, brands=brands, quiet_hours=night)
         app.state.services = svc
         timers = feed = pacer = None
         try:
             await registry.load()
+            await night.load()  # a pause saved from the desk wins over .env
             if settings.tms_api_key and settings.tms_api_key.get_secret_value().strip():
                 svc.own_key_id = await registry.register(settings.tms_api_key.get_secret_value().strip(), "own",
                                                          label="own")
@@ -121,7 +125,7 @@ def create_app(settings: Settings | None = None, *, agent: Agent | None = None,
                               open_since=lambda: feed.last_full_read_started_at,
                               interval_s=settings.pacer_interval_s, max_queue=settings.pacer_max_queue,
                               max_openers=settings.pacer_max_openers, new_only=settings.pacer_new_only,
-                              high_value_threshold=settings.high_value_threshold, quiet=quiet, clock=clock,
+                              high_value_threshold=settings.high_value_threshold, quiet=night.current, clock=clock,
                               brand_rules=brands.rules)
                 pacer.start()
                 svc.pacer = pacer

@@ -100,7 +100,8 @@ My first sketch, from 21 Dec before any code, is in [`docs/design-sketch.png`](d
 | `opt_outs` | Phone that said STOP, per tenant | primary key (`tms_key_id`, `phone`): per tenant, because every sandbox test NDR has the same phone |
 | `events` | Timeline entry (append-only) | `ndr_pk`, `conversation_id`, `actor`, `type`, `data`; never updated or deleted |
 | `costs` | Model call | `tokens_in`, `tokens_out`, `amount_inr`: ₹ per conversation and per rescue |
-| `brands` | Brand with its own rules | `high_value_threshold`, `prepaid_allowed`, `updated_by` (changes are also events) |
+| `brands` | Brand with its own rules | `high_value_threshold`, `prepaid_allowed`, `high_value_check`, `updated_by` (changes are also events) |
+| `settings` | Setting the desk can change | `key`, `value` JSON, `updated_by`. Today one: `quiet_hours` (the night pause). No row = the `.env` value |
 
 ## 4. Trade-offs
 

@@ -95,6 +95,16 @@ async def test_most_urgent_first(rig):
     assert p.stats.openers == 8 and await p.tick() == EMPTY
 
 
+async def test_the_desk_switch_for_the_night_pause_applies_at_the_next_tick(rig):
+    await rig.add([ndr(1, "COD_NOT_READY")], new=True)
+    rig.clock.advance(hours=12)  # 22:00 IST
+    pause = [QUIET_HOURS]
+    p = rig.pacer(quiet=lambda: pause[0], open_since=lambda: NOW - timedelta(minutes=5))
+    assert await p.tick() == QUIET and await rig.opened() == []
+    pause[0] = None  # an agent switched it off in the console
+    assert await p.tick() == OPENED and await rig.opened() == ["NDRP00001"]
+
+
 async def test_new_only_opens_new_arrivals_and_leaves_the_backlog_alone(rig):
     await rig.add([ndr(1, "FUTURE_DELIVERY_REQUESTED"), ndr(2, "COD_NOT_READY")])  # the backlog
     await rig.add([ndr(3, "CUSTOMER_REFUSED"), ndr(4, "CUSTOMER_NOT_REACHABLE")], new=True)

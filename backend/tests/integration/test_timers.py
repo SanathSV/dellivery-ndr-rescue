@@ -228,6 +228,15 @@ async def test_a_reminder_due_at_night_waits_until_eight(make):
     assert (await w.conv(cid)).desk_reason == "no_reply"
 
 
+async def test_with_the_night_pause_switched_off_at_the_desk_the_reminder_goes_at_night(make):
+    w = await make(silence=SilenceConfig(reminder_delay_s=2700, handoff_delay_s=2700), at=ist(2026, 12, 22, 20, 30))
+    pause = [None]  # switched off in the console
+    w.engine.quiet_hours = lambda: pause[0]
+    cid = await w.start(1)
+    assert len(await w.later(cid, 2701)) == 1  # 21:15, and the reminder goes
+    assert (await w.conv(cid)).reminders_sent == 1
+
+
 # --- back from the desk (TIME-04, PHASE_03 D10) ------------------------------------------------
 
 

@@ -47,6 +47,7 @@ class Services:
     feed: Any = None  # app.intake.feed.FeedReader on our own key, when INTAKE_ENABLED (Phase 3)
     pacer: Any = None  # app.intake.pacer.Pacer, when PACER_ENABLED
     brands: Any = None  # app.desk.brands.BrandBook (Phase 4)
+    quiet_hours: Any = None  # app.desk.quiet_hours.QuietHoursSwitch: the night pause the desk can change
 
 
 @dataclass

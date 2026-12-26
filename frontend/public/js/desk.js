@@ -100,6 +100,7 @@
     $("app").hidden = false;
     $("me").textContent = me.name;
     $("test-ndr-btn").hidden = !me.demo_ndr;
+    loadNight();
     if (live) live.stop();
     live = NDR.live({
       path: "/ws/desk",
@@ -124,6 +125,9 @@
       if (view === "metrics") later("metrics", loadMetrics, 2000);
     } else if (msg.type === "brands_changed" && view === "brands") {
       later("brands", loadBrands, 300);
+    } else if (msg.type === "settings_changed") {
+      later("night", loadNight, 300);
+      if (view === "audit") later("audit", loadAudit, 600);
     }
   }
 
@@ -743,7 +747,7 @@
       if (!r.ok) { if (r.status !== 401) toast(r.data.error || "Could not load the audit", true); return; }
       const page = clear($("view-audit"));
       page.appendChild(el("div", { class: "page-head" }, [el("div", { class: "grow" }, [
-        el("h2", { text: "Audit" }), el("div", { class: "muted small", text: "What agents did: sign-ins, claims, takeovers, messages, bookings and brand changes." })]),
+        el("h2", { text: "Audit" }), el("div", { class: "muted small", text: "What agents did: sign-ins, claims, takeovers, messages, bookings, brand changes and the night pause." })]),
         el("button", { type: "button", class: "ghost", text: "Refresh", onclick: loadAudit })]));
       const rows = (r.data.events || []).map((e) => el("tr", {}, [
         el("td", { class: "small", text: NDR.day(e.at) + " " + NDR.time(e.at) }),
@@ -758,6 +762,79 @@
       ].concat(rows))]));
     });
   }
+
+  // --- the night pause (26 Dec): quiet hours on or off, and their times -----------------------
+
+  let night = null;
+
+  function minutesOf(hhmm) { const p = String(hhmm).split(":"); return Number(p[0]) * 60 + Number(p[1]); }
+
+  function pausedNow(q) { // the same rule as the server's, on the IST clock
+    if (!q || !q.enabled) return false;
+    const d = new Date(), m = (d.getUTCHours() * 60 + d.getUTCMinutes() + 330) % 1440;
+    const s = minutesOf(q.start), e = minutesOf(q.end);
+    return s <= e ? m >= s && m < e : m >= s || m < e;
+  }
+
+  function loadNight() {
+    call("/api/desk/settings").then((r) => {
+      if (!r.ok) return;
+      night = r.data.quiet_hours;
+      renderNight();
+    });
+  }
+
+  function renderNight() {
+    const b = $("night-btn");
+    if (!night) { b.hidden = true; return; }
+    const now = pausedNow(night);
+    b.hidden = false;
+    b.className = "night" + (!night.enabled ? " off" : now ? " now" : "");
+    $("night-label").textContent = !night.enabled ? "Night pause off" : now ? "Paused until " + night.end : "Night pause " + night.start + "–" + night.end;
+    b.title = !night.enabled ? "Openers and reminders go out at any hour. Click to change."
+      : now ? "Paused now: no openers or reminders to customers until " + night.end + " IST. Click to change."
+        : "No openers or reminders from " + night.start + " to " + night.end + " IST. Click to change.";
+  }
+  setInterval(renderNight, 60000); // the pause starts and ends on the clock, not on a server push
+
+  const nightDlg = $("night-dialog");
+  function nightToggle() {
+    const on = $("n-on").checked;
+    $("n-on-label").textContent = on ? "On: openers and reminders wait for the morning" : "Off: they go out at any hour";
+    $("n-start").disabled = $("n-end").disabled = !on;
+  }
+  $("night-btn").addEventListener("click", () => {
+    if (!night) return;
+    $("n-on").checked = night.enabled;
+    $("n-start").value = night.start;
+    $("n-end").value = night.end;
+    $("n-error").hidden = true;
+    $("n-save").disabled = false;
+    const d = night.default || {};
+    $("n-meta").textContent = (night.updated_by ? "Last changed by " + night.updated_by + ", " + NDR.day(night.updated_at) + " " + NDR.time(night.updated_at) + ". " : "") +
+      "Server default: " + (d.enabled ? d.start + "–" + d.end : "off") + ". Every change is in the Audit.";
+    nightToggle();
+    nightDlg.showModal();
+  });
+  $("n-on").addEventListener("change", nightToggle);
+  $("n-cancel").addEventListener("click", () => nightDlg.close());
+  $("night-form").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const body = {};
+    if ($("n-on").checked !== night.enabled) body.enabled = $("n-on").checked;
+    if ($("n-start").value !== night.start) body.start = $("n-start").value;
+    if ($("n-end").value !== night.end) body.end = $("n-end").value;
+    if (!Object.keys(body).length) { nightDlg.close(); toast("Nothing changed"); return; }
+    $("n-save").disabled = true;
+    call("/api/desk/settings/quiet-hours", { method: "PUT", body: body }).then((r) => {
+      $("n-save").disabled = false;
+      if (!r.ok) { $("n-error").textContent = r.data.error || "Not saved"; $("n-error").hidden = false; return; }
+      night = r.data.quiet_hours;
+      renderNight();
+      nightDlg.close();
+      toast(night.enabled ? "Night pause on: " + night.start + "–" + night.end + " IST" : "Night pause off: openers go out at any hour");
+    });
+  });
 
   // --- the test NDR button (CH-05) ------------------------------------------------------------
 

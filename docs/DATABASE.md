@@ -28,6 +28,8 @@ Inside `psql`: `\dt` lists the tables, `\d conversations` shows a table's column
 | `opt_outs` | phone that said STOP, per TMS key | `tms_key_id`, `phone`, `source`, `at` |
 | `costs` | model turn | `tokens_in`, `tokens_out`, `amount_inr` |
 | `tms_keys` | TMS key we have seen | `id`, `kind` (own, eval, fake), `label`. Never select `secret` |
+| `brands` | brand with its own rules (desk → Brands) | `name`, `high_value_threshold`, `high_value_check`, `prepaid_allowed`, `updated_by` |
+| `settings` | setting the desk can change | `key` (today only `quiet_hours`), `value` JSON (`enabled`, `start`, `end`), `updated_by`. Delete the row to go back to `QUIET_HOURS` in `.env` (then restart the app) |
 
 **Conversations**
 

@@ -57,6 +57,7 @@ ALLOWED: dict[str, set[str]] = {
     "app.desk": set(),
     "app.desk.metrics": {"app.models"},
     "app.desk.brands": {"app.engine.events", "app.models", "app.rules"},
+    "app.desk.quiet_hours": {"app.engine.events", "app.models", "app.rules"},
     # api: HTTP adapters only. They call the engine; they never decide anything themselves.
     "app.api": set(),
     "app.api.common": {"app.auth", "app.engine.engine", "app.live", "app.models", "app.tms.client", "app.tms.ndrs",
@@ -72,7 +73,7 @@ ALLOWED: dict[str, set[str]] = {
     "app.api.test_mode": {"app.api.common", "app.clock", "app.engine.engine", "app.models", "app.tms.fake",
                           "app.tms.ndrs", "app.tms.pincodes"},
     "app.main": {"app.agent.factory", "app.agent.harness", "app.api", "app.auth", "app.clock", "app.config", "app.db",
-                 "app.desk.brands", "app.logs", "app.engine.engine", "app.engine.escalation", "app.engine.timers",
+                 "app.desk.brands", "app.desk.quiet_hours", "app.logs", "app.engine.engine", "app.engine.escalation", "app.engine.timers",
                  "app.intake", "app.live", "app.rules", "app.tms.pincodes", "app.tms.queue", "app.tms.registry"},
 }
 

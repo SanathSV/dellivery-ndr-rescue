@@ -37,6 +37,7 @@
         <button type="button" data-view="audit">Audit</button>
       </nav>
       <div class="spacer"></div>
+      <button type="button" class="night" id="night-btn" hidden aria-haspopup="dialog"><i aria-hidden="true"></i><span id="night-label">Night pause</span></button>
       <span class="live" id="live" title="Live updates">● live</span>
       <button type="button" class="accent" id="test-ndr-btn" hidden>+ Test NDR</button>
       <span class="me" id="me"></span>
@@ -128,6 +129,24 @@
       <div class="dialog-actions">
         <button type="button" class="ghost" id="t-cancel">Close</button>
         <button type="submit" class="primary" id="t-create">Create</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="night-dialog" class="dialog">
+    <form id="night-form" method="dialog">
+      <h2>Night pause</h2>
+      <p class="muted small">In these hours (IST) no openers or reminders go to customers. A customer who writes first still gets an answer, and cases that go quiet still reach the desk.</p>
+      <label class="night-toggle" for="n-on"><span class="switch"><input id="n-on" type="checkbox"><span></span></span><b id="n-on-label">On</b></label>
+      <div class="night-times">
+        <div><label for="n-start">From (IST)</label><input id="n-start" type="time" required></div>
+        <div><label for="n-end">Until (IST)</label><input id="n-end" type="time" required></div>
+      </div>
+      <p class="hint" id="n-meta"></p>
+      <p class="error" id="n-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="ghost" id="n-cancel">Close</button>
+        <button type="submit" class="primary" id="n-save">Save</button>
       </div>
     </form>
   </dialog>

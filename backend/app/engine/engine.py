@@ -51,7 +51,7 @@ import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -74,7 +74,7 @@ from app.models import OptOut as OptOutRow
 from app.rules import language as rules_language
 from app.rules import silence as rules_silence
 from app.rules import slots as rules_slots
-from app.rules.silence import SilenceConfig
+from app.rules.silence import QuietHours, SilenceConfig
 from app.rules.slots import SlotConfig
 from app.tms.queue import ACTIVE, JobQueue, JobView
 
@@ -325,6 +325,8 @@ class Engine:
         self.on_deadline: Callable[[datetime], None] | None = None
         # Told after every saved step (Phase 4 live pages): (conversation id, kind). Must not block.
         self.on_change: Callable[[str, str], None] | None = None
+        # The quiet hours in force, asked at each reminder (the desk's switch, 26 Dec). None: config.silence.
+        self.quiet_hours: Callable[[], QuietHours | None] | None = None
         self._locks: dict[str, asyncio.Lock] = {}
         self._settlers: dict[int, asyncio.Task[None]] = {}
 
@@ -443,6 +445,8 @@ class Engine:
         Called by the timer loop (and by test mode after moving a test conversation's clock). Locked and
         checked again first, so a reply that arrived meanwhile wins. Returns the texts sent."""
         cfg = self.config.silence
+        if self.quiet_hours is not None:
+            cfg = replace(cfg, quiet=self.quiet_hours())
         async with self._lock(conversation_id):
             loaded = await self._load(conversation_id)
             conv, ndr, state = loaded.conv, loaded.ndr, loaded.state
@@ -459,7 +463,7 @@ class Engine:
                 return await self._persist(conversation_id, ndr, state, len(state.messages), clock)
             if rules_silence.due_action(conv.silence_stage, conv.reminders_sent, cfg) == rules_silence.REMIND:
                 later = rules_silence.reminder_time(now, cfg)
-                if later is not None:  # TIME-03: no reminder between 21:00 and 08:00; it waits
+                if later is not None:  # TIME-03: no reminder in quiet hours (21:00-08:00); it waits
                     await self._defer_reminder(conversation_id, ndr.id, later, now)
                     return []
                 n_before = len(state.messages)

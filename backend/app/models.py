@@ -248,6 +248,18 @@ class Brand(Base):
     updated_at: Mapped[datetime] = _now_col()
 
 
+class Setting(Base):
+    """Settings the desk can change (26 Dec). One row per setting; no row = the value from .env.
+    The first: "quiet_hours" {"enabled", "start", "end"} (`app.desk.quiet_hours`)."""
+
+    __tablename__ = "settings"
+
+    key: Mapped[str] = mapped_column(String(60), primary_key=True)
+    value: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    updated_by: Mapped[str | None] = mapped_column(String(80))
+    updated_at: Mapped[datetime] = _now_col()
+
+
 __all__ = [
     "Base",
     "Brand",
@@ -258,5 +270,6 @@ __all__ = [
     "Message",
     "Ndr",
     "OptOut",
+    "Setting",
     "TmsKey",
 ]

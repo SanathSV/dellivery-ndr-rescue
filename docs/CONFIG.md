@@ -17,7 +17,7 @@ Two files, both git-ignored and never committed:
 | `HANDOFF_DELAY_S` | 2700 | silence after the reminder (or after any later reply) before the no-reply step |
 | `MAX_REMINDERS` | 1 | "One reminder. Then it comes to my team." |
 | `TIMER_SCAN_S` | 30 | the longest the timer loop sleeps; it wakes at the earliest deadline anyway |
-| `QUIET_HOURS` | `21:00-08:00` | IST; no reminders or openers then (empty = none). The desk handoff never waits |
+| `QUIET_HOURS` | `21:00-08:00` | IST; no reminders or openers then (empty = none). The desk handoff never waits. The starting value: once someone changes the night pause in the desk (top bar), the saved value in the `settings` table wins, also after a restart |
 | `NO_REPLY_ESCALATION` | `desk` | the no-reply step; `voice` comes in Phase 7 |
 | `INTERNAL_API_ENABLED` | false | `/api/conversations` (start, message, read). On for the laptop, off on EC2 |
 | `INTAKE_ENABLED` | true | read our own key's feed page by page at startup, then the last pages every `POLL_INTERVAL_S` (60) and all of it every `FULL_READ_INTERVAL_S` (3600); `FEED_PER_PAGE` 50 |

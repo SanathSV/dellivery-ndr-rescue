@@ -13,7 +13,7 @@ An AI agent that reads failed cash-on-delivery attempts (NDRs) from the Delliver
 
 The same pages are mirrored at https://india-ai-open.web.app and call the same server.
 
-**Openers go out on their own** (since 26 Dec): the server reads the TMS feed every minute, and each new NDR gets its opener about a minute after the TMS lists it (measured: 51 s), most urgent first, at most 20 a minute. The sandbox's 2,000 sample NDRs are read but left alone (`PACER_NEW_ONLY`), since no one can answer them. No openers or reminders between 21:00 and 08:00 IST. High-value COD goes to the desk without a bot message.
+**Openers go out on their own** (since 26 Dec): the server reads the TMS feed every minute, and each new NDR gets its opener about a minute after the TMS lists it (measured: 51 s), most urgent first, at most 20 a minute. The sandbox's 2,000 sample NDRs are read but left alone (`PACER_NEW_ONLY`), since no one can answer them. No openers or reminders between 21:00 and 08:00 IST; ops can switch this night pause off or move it from the desk's top bar (saved and audited). High-value COD goes to the desk without a bot message.
 
 **Eval hooks** (base URL `https://40-192-20-69.sslip.io`, enabled with `EVAL_HOOKS_ENABLED=true`):
 

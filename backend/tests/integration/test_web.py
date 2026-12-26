@@ -280,6 +280,31 @@ def test_the_high_value_check_switched_off_for_a_brand(db_url):
         assert c.put("/api/desk/brands/Wakefit", headers=h, json={"high_value_check": "maybe"}).status_code == 422  # "no" counts as false
 
 
+def test_the_night_pause_from_the_console(db_url):
+    with client(db_url, Tenants(), FakeLlm()) as c:  # QUIET_HOURS 21:00-08:00 (the default); it is 10:00 IST
+        assert c.get("/api/desk/settings").status_code == 401
+        h = login(c)
+        q = c.get("/api/desk/settings", headers=h).json()["quiet_hours"]
+        assert (q["enabled"], q["start"], q["end"], q["quiet_now"], q["updated_by"]) == (True, "21:00", "08:00", False, None)
+        r = c.put("/api/desk/settings/quiet-hours", headers=h, json={"start": "09:30", "end": "11:00"}).json()
+        assert r["changes"] == [{"field": "start", "old": "21:00", "new": "09:30"},
+                                {"field": "end", "old": "08:00", "new": "11:00"}]
+        assert r["quiet_hours"]["quiet_now"] is True and r["quiet_hours"]["updated_by"] == "Priya Nair"
+        r = c.put("/api/desk/settings/quiet-hours", headers=h, json={"enabled": False}).json()
+        assert r["changes"] == [{"field": "enabled", "old": True, "new": False}]
+        assert (r["quiet_hours"]["quiet_now"], r["quiet_hours"]["start"]) == (False, "09:30")  # the times stay
+        assert c.put("/api/desk/settings/quiet-hours", headers=h, json={"enabled": False}).json()["changes"] == []
+        for bad in ({"start": "25:00"}, {"start": "11:00"}, {"enabled": "maybe"}, {"end": "8 pm"}):
+            assert c.put("/api/desk/settings/quiet-hours", headers=h, json=bad).status_code == 422, bad
+        audit = [e for e in c.get("/api/desk/audit", headers=h).json()["events"] if e["type"] == "quiet_hours_changed"]
+        assert [(e["actor"], e["data"]["new"]["enabled"]) for e in audit] == [("agent:Priya Nair", False),
+                                                                             ("agent:Priya Nair", True)]
+    with client(db_url, Tenants(), FakeLlm()) as c:  # saved: a restart (or a deploy) keeps it, over .env
+        q = c.get("/api/desk/settings", headers=login(c)).json()["quiet_hours"]
+        assert (q["enabled"], q["start"], q["end"], q["updated_by"]) == (False, "09:30", "11:00", "Priya Nair")
+        assert q["default"] == {"enabled": True, "start": "21:00", "end": "08:00"}
+
+
 def test_prepaid_off_for_a_brand_through_the_console(db_url):
     t = Tenants()
     with client(db_url, t, FakeLlm()) as c:
