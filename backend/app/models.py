@@ -242,6 +242,8 @@ class Brand(Base):
     name: Mapped[str] = mapped_column(String(100), primary_key=True)
     high_value_threshold: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))  # NULL = HIGH_VALUE_THRESHOLD
     prepaid_allowed: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    # 26 Dec: false = no high-value check for this brand (the bot handles every amount)
+    high_value_check: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
     updated_by: Mapped[str | None] = mapped_column(String(80))
     updated_at: Mapped[datetime] = _now_col()
 

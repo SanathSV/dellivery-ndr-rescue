@@ -95,6 +95,19 @@ async def test_most_urgent_first(rig):
     assert p.stats.openers == 8 and await p.tick() == EMPTY
 
 
+async def test_new_only_opens_new_arrivals_and_leaves_the_backlog_alone(rig):
+    await rig.add([ndr(1, "FUTURE_DELIVERY_REQUESTED"), ndr(2, "COD_NOT_READY")])  # the backlog
+    await rig.add([ndr(3, "CUSTOMER_REFUSED"), ndr(4, "CUSTOMER_NOT_REACHABLE")], new=True)
+    p = rig.pacer(new_only=True)
+    for _ in range(4):
+        await p.tick()
+    assert await rig.opened() == ["NDRP00004", "NDRP00003"]  # new arrivals only, still by reason
+    assert p.stats.openers == 2 and await p.tick() == EMPTY
+    await rig.add([ndr(5, "ADDRESS_ISSUE")], new=True)  # a later arrival is opened at once
+    await p.tick()
+    assert await rig.opened() == ["NDRP00004", "NDRP00003", "NDRP00005"]
+
+
 async def test_high_value_goes_to_the_desk_with_no_message(rig):
     await rig.add([ndr(1, "FUTURE_DELIVERY_REQUESTED", cod=2499), ndr(2, "CUSTOMER_REFUSED", cod=399)])
     p = rig.pacer()

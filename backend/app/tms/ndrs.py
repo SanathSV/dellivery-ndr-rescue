@@ -17,6 +17,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Ndr
+from app.rules import reasons
 
 
 def _when(value: Any) -> datetime | None:
@@ -33,7 +34,7 @@ def row_values(tms_key_id: int, ndr: dict[str, Any]) -> dict[str, Any]:
     address = ndr.get("address") or {}
     return {
         "tms_key_id": tms_key_id, "ndr_id": str(ndr["ndr_id"]), "awb": str(ndr["awb"]),
-        "brand": ndr.get("brand"), "reason_code": str(ndr["reason_code"]),
+        "brand": ndr.get("brand"), "reason_code": reasons.normalize(ndr["reason_code"]),  # `raw` keeps the original
         "courier_remark": ndr.get("courier_remark"), "attempt_no": ndr.get("attempt_no"),
         "attempted_at": _when(ndr.get("attempted_at")), "cod_amount": ndr.get("cod_amount"),
         "payment_mode": ndr.get("payment_mode"), "customer_name": customer.get("name"),

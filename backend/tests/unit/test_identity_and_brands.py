@@ -31,3 +31,9 @@ def test_high_value_uses_the_brand_threshold_and_only_for_cod():
     assert not is_high_value(5000, "PREPAID", defaults(1500)) and is_high_value(1500, None, defaults(1500))
     assert not is_high_value(None, "COD", low)
     assert defaults(1500).prepaid_allowed is True and defaults(1500).custom is False
+
+
+def test_a_brand_with_the_high_value_check_off_never_goes_to_the_desk_for_its_amount():
+    off = BrandRules(Decimal(300), custom=True, high_value_check=False)
+    assert not is_high_value(99999, "COD", off) and not is_high_value(300, None, off)
+    assert defaults(1500).high_value_check is True and is_high_value(1500, "COD", defaults(1500))

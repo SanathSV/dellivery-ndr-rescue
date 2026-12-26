@@ -21,6 +21,7 @@ Two files, both git-ignored and never committed:
 | `NO_REPLY_ESCALATION` | `desk` | the no-reply step; `voice` comes in Phase 7 |
 | `INTERNAL_API_ENABLED` | false | `/api/conversations` (start, message, read). On for the laptop, off on EC2 |
 | `INTAKE_ENABLED` | true | read our own key's feed page by page at startup, then the last pages every `POLL_INTERVAL_S` (60) and all of it every `FULL_READ_INTERVAL_S` (3600); `FEED_PER_PAGE` 50 |
+| `PACER_NEW_ONLY` | false | with `PACER_ENABLED`: open only NDRs that arrive after the first full read and leave the backlog alone (the demo server: the sandbox's 2,000 sample NDRs). An NDR that arrives during a restart counts as backlog |
 | `PACER_ENABLED` | false | open conversations for stored NDRs, most urgent first: one every `PACER_INTERVAL_S` (3), paused while our key has more than `PACER_MAX_QUEUE` (50) queued writes, at most `PACER_MAX_OPENERS` (0 = no cap). COD at or above `HIGH_VALUE_THRESHOLD` (1500) goes to the desk with no message. Off until customers can answer (Phase 4 web chat) |
 
 **Phase 4 settings.** Defaults shown.

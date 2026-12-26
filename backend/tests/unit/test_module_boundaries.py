@@ -27,7 +27,7 @@ ALLOWED: dict[str, set[str]] = {
     "app.tms.fake": {"app.clock"},
     "app.tms.queue": {"app.clock", "app.models", "app.tms.client", "app.limiter"},
     "app.tms.registry": {"app.logs", "app.models", "app.tms.client"},
-    "app.tms.ndrs": {"app.models"},
+    "app.tms.ndrs": {"app.models", "app.rules"},  # rules.reasons: a TMS reason spelling -> the official code
     # pincode checks: the TMS client through the key's limiter, a cache; no business decisions
     "app.tms.pincodes": {"app.clock", "app.limiter", "app.rules", "app.tms.client"},
     # agent: talks to Sarvam only. No TMS, no database (tools return effects instead).

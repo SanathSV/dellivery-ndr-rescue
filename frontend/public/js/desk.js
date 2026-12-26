@@ -497,7 +497,8 @@
     side.appendChild(sect("Brand rules", br.applies === false
       ? el("p", { class: "hint", text: "Eval conversation: brand rules don't apply (defaults are used)." })
       : el("dl", { class: "kv" }, kv([
-        ["High value", br.high_value_threshold !== null && br.high_value_threshold !== undefined ? "COD ≥ " + NDR.rupees(br.high_value_threshold) + " goes to the desk" : "default"],
+        ["High value", br.high_value_check === false ? "off for this brand: the bot handles every amount"
+          : br.high_value_threshold !== null && br.high_value_threshold !== undefined ? "COD ≥ " + NDR.rupees(br.high_value_threshold) + " goes to the desk" : "default"],
         ["Prepaid", br.prepaid_allowed ? "allowed" : "not allowed: cash on delivery only"],
       ]))));
 
@@ -696,12 +697,15 @@
     const page = clear($("view-brands"));
     page.appendChild(el("div", { class: "page-head" }, [el("div", { class: "grow" }, [
       el("h2", { text: "Brand rules" }),
-      el("div", { class: "muted small", text: "COD orders at or above a brand's threshold go to the desk with no bot message. " +
+      el("div", { class: "muted small", text: "With the high-value check on, COD orders at or above a brand's threshold go to the desk with no bot message; off, the bot handles every amount. " +
         "With prepaid off, the bot only offers cash on delivery. Default threshold: " + NDR.rupees(data.defaults.high_value_threshold) + ". " + (data.note || "") }),
     ])]));
     const rows = (data.brands || []).map((b) => {
       const th = el("input", { type: "number", min: "0", step: "1", placeholder: "default " + NDR.rupees(data.defaults.high_value_threshold) });
       if (!b.threshold_is_default) th.value = String(b.high_value_threshold);
+      const hv = el("input", { type: "checkbox", checked: b.high_value_check !== false });
+      hv.addEventListener("change", () => { th.disabled = !hv.checked; });
+      th.disabled = !hv.checked;
       const pre = el("input", { type: "checkbox", checked: b.prepaid_allowed });
       const save = el("button", { type: "button", class: "primary", text: "Save", onclick: () => {
         const body = {};
@@ -709,6 +713,7 @@
         if (v === "" && !b.threshold_is_default) body.high_value_threshold = null;
         else if (v !== "" && (b.threshold_is_default || Number(v) !== b.high_value_threshold)) body.high_value_threshold = Number(v);
         if (pre.checked !== b.prepaid_allowed) body.prepaid_allowed = pre.checked;
+        if (hv.checked !== (b.high_value_check !== false)) body.high_value_check = hv.checked;
         if (!Object.keys(body).length) { toast("Nothing changed"); return; }
         call("/api/desk/brands/" + encodeURIComponent(b.brand), { method: "PUT", body: body }).then((r) => {
           if (!r.ok) { toast(r.data.error || "Not saved", true); return; }
@@ -719,6 +724,7 @@
       return el("tr", {}, [
         el("td", {}, [el("b", { text: b.brand })]),
         el("td", { text: String(b.ndrs) }),
+        el("td", {}, [el("label", { class: "switch", title: "Send high-value COD orders to the desk" }, [hv, el("span")])]),
         el("td", {}, [th, b.threshold_is_default ? el("span", { class: "muted small", text: "  default" }) : null]),
         el("td", {}, [el("label", { class: "switch" }, [pre, el("span")])]),
         el("td", { class: "small muted", text: b.updated_by ? b.updated_by + " · " + NDR.day(b.updated_at) + " " + NDR.time(b.updated_at) : "—" }),
@@ -726,8 +732,8 @@
       ]);
     });
     page.appendChild(el("div", { class: "panel" }, [el("table", { class: "table" }, [
-      el("tr", {}, ["Brand", "NDRs", "High-value threshold (₹)", "Prepaid allowed", "Last changed", ""].map((h) => el("th", { text: h }))),
-    ].concat(rows.length ? rows : [el("tr", {}, [el("td", { colspan: "6", class: "muted", text: "No brands yet: they appear once NDRs arrive." })])]))]));
+      el("tr", {}, ["Brand", "NDRs", "High-value check", "High-value threshold (₹)", "Prepaid allowed", "Last changed", ""].map((h) => el("th", { text: h }))),
+    ].concat(rows.length ? rows : [el("tr", {}, [el("td", { colspan: "7", class: "muted", text: "No brands yet: they appear once NDRs arrive." })])]))]));
   }
 
   // --- audit ----------------------------------------------------------------------------------

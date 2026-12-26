@@ -83,6 +83,7 @@ class Settings(BaseSettings):
     pacer_interval_s: float = 3.0  # one opener every 3 s = 20 a minute
     pacer_max_queue: int = 50  # pause openers while our key has more queued writes than this
     pacer_max_openers: int = 0  # stop after this many openers; 0 = no cap
+    pacer_new_only: bool = False  # only NDRs that arrive after the first full read; the backlog is left alone
     high_value_threshold: float = 1500.0  # COD at or above this goes to the desk, no bot contact (INT-05)
 
     # /api/conversations (start, message, read): off on EC2 until the Phase 4 console has a login (D15).

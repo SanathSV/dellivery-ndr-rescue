@@ -120,7 +120,7 @@ def create_app(settings: Settings | None = None, *, agent: Agent | None = None,
                               pending_writes=lambda: queue.pending_writes(own), feed_ready=feed.first_read_done,
                               open_since=lambda: feed.last_full_read_started_at,
                               interval_s=settings.pacer_interval_s, max_queue=settings.pacer_max_queue,
-                              max_openers=settings.pacer_max_openers,
+                              max_openers=settings.pacer_max_openers, new_only=settings.pacer_new_only,
                               high_value_threshold=settings.high_value_threshold, quiet=quiet, clock=clock,
                               brand_rules=brands.rules)
                 pacer.start()

@@ -262,6 +262,24 @@ def test_the_test_ndr_button_and_a_brand_threshold(db_url):
         assert c.put("/api/desk/brands/Nobody", headers=h, json={"prepaid_allowed": False}).status_code == 422
 
 
+def test_the_high_value_check_switched_off_for_a_brand(db_url):
+    t = Tenants()
+    with client(db_url, t, FakeLlm()) as c:
+        h = login(c)
+        c.post("/api/desk/test-ndr", headers=h, json={"reason_code": "COD_NOT_READY", "send_opener": False})
+        c.put("/api/desk/brands/Wakefit", headers=h, json={"high_value_threshold": 300})  # every test NDR is high value
+        assert c.post("/api/desk/test-ndr", headers=h, json={"reason_code": "CUSTOMER_NOT_REACHABLE"}).json()["high_value"]
+        r = c.put("/api/desk/brands/Wakefit", headers=h, json={"high_value_check": False})
+        assert r.json()["changes"] == [{"field": "high_value_check", "old": True, "new": False}]
+        made = c.post("/api/desk/test-ndr", headers=h, json={"reason_code": "CUSTOMER_NOT_REACHABLE"}).json()
+        assert made["high_value"] is False  # the bot takes it, whatever the amount
+        d = c.get(f"/api/desk/conversations/{made['conversation_id']}", headers=h).json()
+        assert d["state"] == "active" and d["messages"] and d["brand_rules"]["high_value_check"] is False
+        brands = {b["brand"]: b for b in c.get("/api/desk/brands", headers=h).json()["brands"]}
+        assert brands["Wakefit"]["high_value_check"] is False and brands["Wakefit"]["high_value_threshold"] == 300.0
+        assert c.put("/api/desk/brands/Wakefit", headers=h, json={"high_value_check": "no"}).status_code == 422
+
+
 def test_prepaid_off_for_a_brand_through_the_console(db_url):
     t = Tenants()
     with client(db_url, t, FakeLlm()) as c:

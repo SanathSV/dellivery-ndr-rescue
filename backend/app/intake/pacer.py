@@ -16,6 +16,10 @@ most recent attempt.
 Never picked: an NDR that already has a conversation; one the feed hasn't listed as open since the
 latest full read began (closed meanwhile); a phone that opted out on this tenant; a phone with an
 open conversation on this tenant (INT-06: one at a time). PACER_MAX_OPENERS caps the total (0 = no cap).
+PACER_NEW_ONLY (26 Dec): only new arrivals, i.e. NDRs first seen by a tail poll after the first full read.
+The backlog that was already in the feed is left alone (on the demo server: the sandbox's 2,000 sample
+NDRs, which no one can answer). An NDR that arrives while the server is restarting is found by the
+startup full read and counts as backlog, so it is not opened.
 
 Off by default (PACER_ENABLED=false, PHASE_03 D9): until customers have a way to answer (the Phase 4
 web chat), every opener would come back as a no-reply desk item.
@@ -31,7 +35,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import case, exists, select
+from sqlalchemy import case, exists, select, true
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
@@ -76,6 +80,7 @@ class Pacer:
         interval_s: float = 3.0,
         max_queue: int = 50,
         max_openers: int = 0,
+        new_only: bool = False,
         high_value_threshold: float = 1500.0,
         quiet: QuietHours | None = None,
         clock: Clock | None = None,
@@ -96,6 +101,7 @@ class Pacer:
         self.interval_s = interval_s
         self.max_queue = max_queue
         self.max_openers = max_openers
+        self.new_only = new_only
         self.high_value_threshold = Decimal(str(high_value_threshold))
         self._brand_rules = brand_rules  # Phase 4: the brand's own threshold, read at use time
         self.quiet = quiet
@@ -159,6 +165,7 @@ class Pacer:
             select(Ndr)
             .where(
                 Ndr.tms_key_id == self.key_id,
+                Ndr.new_arrival.is_(True) if self.new_only else true(),
                 Ndr.last_seen_open_at >= since,
                 ~exists().where(Conversation.ndr_pk == Ndr.id),
                 ~exists().where(OptOut.tms_key_id == Ndr.tms_key_id, OptOut.phone == Ndr.phone),

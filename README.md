@@ -13,6 +13,8 @@ An AI agent that reads failed cash-on-delivery attempts (NDRs) from the Delliver
 
 The same pages are mirrored at https://india-ai-open.web.app and call the same server.
 
+**Openers go out on their own** (since 26 Dec): the server reads the TMS feed every minute, and each new NDR gets its opener about a minute after the TMS lists it (measured: 51 s), most urgent first, at most 20 a minute. The sandbox's 2,000 sample NDRs are read but left alone (`PACER_NEW_ONLY`), since no one can answer them. No openers or reminders between 21:00 and 08:00 IST. High-value COD goes to the desk without a bot message.
+
 **Eval hooks** (base URL `https://40-192-20-69.sslip.io`, enabled with `EVAL_HOOKS_ENABLED=true`):
 
 ```bash
@@ -39,7 +41,7 @@ Against the problem statement (M = mandatory, G = good to have). "Done" means it
 | M5 Ops console: live list with filters, conversation view, human takeover, metrics (contacted, resolved, rescued %, time to resolve) | Done | Desk console |
 | M6 Safety: PII masked in prompts and logs, no refund or discount promises, STOP opts out | Done | `backend/app/rules/` (masking, promises, stop); STOP is matched in code before the model |
 | G1 Eval harness on the 300 samples, ₹ cost per rescued shipment | Done | `eval/run_model_test.py`: 299/300, ₹0.0077 of AI per rescued shipment |
-| G2 Config per brand: tone, allowed actions, languages | Partial | Desk → Brands: paying online on/off and the high-value threshold per brand (audited). Tone and languages per brand are not built |
+| G2 Config per brand: tone, allowed actions, languages | Partial | Desk → Brands, per brand and audited: paying online on/off, the high-value check on/off, and its threshold. Tone and languages per brand are not built |
 | Bonus: pincode serviceability check | Done | Asked of the TMS before any address read-back |
 | Bonus: replies in Tamil and Hindi script | Done | Also Telugu and Kannada (25 Dec), not covered by the model test |
 | Bonus: outbound voice call | Not built | The no-reply step is one swappable class (`backend/app/engine/escalation.py`); today it hands to the desk |
@@ -70,7 +72,7 @@ In short:
 - One server process: to run several, the conversation lock and live updates must move into Postgres (advisory locks, LISTEN/NOTIFY).
 - Street names and numbers written as words ("five six zero ...") still reach Sarvam unmasked.
 - Hindi, Tamil, Telugu and Kannada wording awaits a native speaker's review. Telugu and Kannada (added 25 Dec) are not covered by the model test. Other languages get a polite "we can write in English, Hindi, Tamil, Telugu or Kannada" reply.
-- Every sandbox test NDR has the same phone, so a STOP in one test chat silences later test NDRs on that tenant.
+- Every sandbox test NDR has the same phone, so a STOP in one test chat silences later test NDRs on that tenant. And because a phone has one open conversation at a time, a new test NDR made in Postman gets its opener only once the previous test conversation is booked or closed (the desk's **+ Test NDR** opens its own at once).
 - Open client questions (rebooking after a booking, slot hours, default brand rules) are in the discovery note, section 7; the safe defaults are in use.
 
 ## Layout

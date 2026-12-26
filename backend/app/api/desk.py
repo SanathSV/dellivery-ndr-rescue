@@ -243,6 +243,7 @@ async def detail(cid: str, request: Request, agent: str = Depends(agent_of)) -> 
                   "updated_at": _iso(j.updated_at)} for j in jobs],
         "brand_rules": {"prepaid_allowed": prepaid,
                         "high_value_threshold": float(rules.high_value_threshold) if rules else None,
+                        "high_value_check": rules.high_value_check if rules else True,
                         "applies": not conv.is_eval},
         "actions": _actions(conv, agent, opted, prepaid),
     }
@@ -406,13 +407,15 @@ async def brands(request: Request, agent: str = Depends(agent_of)) -> Any:
     if book is None:
         return error(503, "brand rules are not available")
     return {"brands": await book.listing(),
-            "defaults": {"high_value_threshold": float(book.default.high_value_threshold), "prepaid_allowed": True},
+            "defaults": {"high_value_threshold": float(book.default.high_value_threshold), "prepaid_allowed": True,
+                         "high_value_check": True},
             "note": "Brand rules never apply to eval (judges') conversations."}
 
 
 class BrandIn(BaseModel):
     high_value_threshold: float | None = None
     prepaid_allowed: bool | None = None
+    high_value_check: bool | None = None
 
 
 @router.put("/brands/{brand}")
@@ -426,7 +429,9 @@ async def update_brand(brand: str, body: BrandIn, request: Request, agent: str =
             brand, agent, _now(svc),
             threshold=body.high_value_threshold if "high_value_threshold" in sent else ...,
             prepaid_allowed=body.prepaid_allowed
-            if "prepaid_allowed" in sent and body.prepaid_allowed is not None else ...)
+            if "prepaid_allowed" in sent and body.prepaid_allowed is not None else ...,
+            high_value_check=body.high_value_check
+            if "high_value_check" in sent and body.high_value_check is not None else ...)
     except ValueError as e:
         return error(422, str(e))
     web(request).hub.publish(DESK_TOPIC, {"type": "brands_changed", "brand": out["brand"]})
