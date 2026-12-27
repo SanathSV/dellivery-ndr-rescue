@@ -182,6 +182,22 @@ def test_desk_login_and_the_live_list(db_url):
         assert {"claim", "takeover", "reattempt", "rto", "close"} <= set(d["actions"])
 
 
+def test_the_customer_asks_for_their_address_and_code_answers(db_url):
+    """27 Dec: the address on the NDR, from a template; no model call, and the stored copy for the model
+    holds placeholders only."""
+    llm = FakeLlm()
+    with client(db_url, Tenants(), llm) as c:
+        s = chat_start(c)
+        r = c.post("/api/chat/messages", headers=bearer(s["session"]), json={"text": "what is my address?"})
+        assert r.status_code == 200
+        reply = r.json()["messages"][-1]
+        assert reply["from"] == "bot" and "Flat 302" in reply["text"] and "400013" in reply["text"]
+        assert llm.requests == []
+        d = c.get(f"/api/desk/conversations/{s['conversation_id']}", headers=login(c)).json()
+        last = d["messages"][-1]
+        assert last["template_id"] == "address_on_file.en" and "400013" not in last["safe_text"]
+
+
 def test_an_agent_opts_a_customer_out_one_way_and_it_is_audited(db_url):
     t, llm = Tenants(), FakeLlm()
     with client(db_url, t, llm) as c:

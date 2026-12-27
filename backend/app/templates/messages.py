@@ -323,6 +323,33 @@ TEMPLATES: dict[str, dict[str, str]] = {
         ),
     },
     # {address_text} comes from format_address(); the model's copy is rendered with placeholders.
+    # The customer asks which address we have (27 Dec): code answers from the NDR, the model never sees it.
+    "address_on_file": {
+        "en": "The address we have for your {brand} order is: {address_text}. If it's wrong, send the correct one with the house or flat number, a landmark and the pincode.",
+        "hinglish": "Aapke {brand} order ka address hamare paas yeh hai: {address_text}. Agar galat hai, to sahi address bhejiye: ghar ya flat number, landmark aur pincode ke saath.",
+        "hi": "आपके {brand} ऑर्डर का पता हमारे पास यह है: {address_text}। अगर यह गलत है, तो सही पता भेजिए: घर या फ़्लैट नंबर, लैंडमार्क और पिनकोड के साथ।",
+        "ta": (
+            "உங்கள் {brand} ஆர்டருக்கு எங்களிடம் உள்ள முகவரி: {address_text}. இது தவறு என்றால், வீடு அல்லது "
+            "ஃபிளாட் எண், அருகிலுள்ள அடையாளம் மற்றும் பின்கோடுடன் சரியான முகவரியை அனுப்புங்கள்."
+        ),
+        "te": (
+            "మీ {brand} ఆర్డర్‌కు మా దగ్గర ఉన్న చిరునామా: {address_text}. ఇది తప్పు అయితే, ఇంటి లేదా ఫ్లాట్ "
+            "నంబర్, ల్యాండ్‌మార్క్ మరియు పిన్‌కోడ్‌తో సరైన చిరునామా పంపండి."
+        ),
+        "kn": (
+            "ನಿಮ್ಮ {brand} ಆರ್ಡರ್‌ಗೆ ನಮ್ಮ ಬಳಿ ಇರುವ ವಿಳಾಸ: {address_text}. ಇದು ತಪ್ಪಾಗಿದ್ದರೆ, ಮನೆ ಅಥವಾ ಫ್ಲಾಟ್ "
+            "ಸಂಖ್ಯೆ, ಲ್ಯಾಂಡ್‌ಮಾರ್ಕ್ ಮತ್ತು ಪಿನ್‌ಕೋಡ್‌ನೊಂದಿಗೆ ಸರಿಯಾದ ವಿಳಾಸ ಕಳುಹಿಸಿ."
+        ),
+    },
+    # ...after an address change was written: the new address.
+    "address_on_file.updated": {
+        "en": "Your {brand} order will go to the new address you gave: {address_text}.",
+        "hinglish": "Aapka {brand} order aapke diye naye address par jayega: {address_text}.",
+        "hi": "आपका {brand} ऑर्डर आपके दिए नए पते पर जाएगा: {address_text}।",
+        "ta": "உங்கள் {brand} ஆர்டர் நீங்கள் கொடுத்த புதிய முகவரிக்கு வரும்: {address_text}.",
+        "te": "మీ {brand} ఆర్డర్ మీరు ఇచ్చిన కొత్త చిరునామాకు వస్తుంది: {address_text}.",
+        "kn": "ನಿಮ್ಮ {brand} ಆರ್ಡರ್ ನೀವು ನೀಡಿದ ಹೊಸ ವಿಳಾಸಕ್ಕೆ ಬರುತ್ತದೆ: {address_text}.",
+    },
     "readback.address": {
         "en": "Just to confirm: we'll deliver your {brand} order to {address_text} on {slot_text}. Is that correct? Reply yes or no.",
         "hinglish": "Confirm kar dein: aapka {brand} order {address_text} par {slot_text} ko deliver hoga. Sahi hai? Haan ya nahi likhein.",

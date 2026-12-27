@@ -113,6 +113,11 @@ _PAY_ONLINE = re.compile(
 )
 
 
+# Placeholders the model sees in history but that are never put back: in a reply they'd reach the
+# customer as "[ADDRESS]". Treated like an invented placeholder (27 Dec).
+_WORD_PLACEHOLDER = re.compile(r"\[(?:ADDRESS|PINCODE|CITY|LANDMARK|NAME|NUMBER)\]")
+
+
 def _typed_number(text: str, amount: str) -> bool:
     """The model wrote a run of 5+ digits itself (placeholders and the order amount aside): a pincode or a
     phone number it transcribed from words or made up. Customer numbers only reach it as placeholders, so
@@ -329,7 +334,7 @@ class Agent:
         guards = guards or []
         if not text:
             return "empty_reply"
-        if unresolved_placeholders(text, inp.mask_map):
+        if unresolved_placeholders(text, inp.mask_map) or _WORD_PLACEHOLDER.search(text):
             return "invented_placeholder"
         if _typed_number(text, inp.facts.amount):
             return "typed_number"

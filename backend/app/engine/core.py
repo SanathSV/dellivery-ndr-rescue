@@ -37,6 +37,7 @@ from app.clock import Clock
 from app.rules import language as rules_language
 from app.rules import slots as rules_slots
 from app.rules.masking import mask, redact_known, unmask
+from app.rules.address_ask import asks_for_address
 from app.rules.optout import looks_like_opt_out
 from app.rules.slots import SlotConfig
 from app.rules.stop import is_stop
@@ -70,6 +71,10 @@ class NdrView:
     attempt_no: int | None = None
     prepaid_allowed: bool = True  # the brand offers paying online (PHASE_04 D18); eval: always True
     attempted_at: datetime | None = None
+    # The address on the NDR, only for code's "which address do you have?" reply (27 Dec). Never in
+    # facts(): the model doesn't see it.
+    line1: str | None = None
+    pincode: str | None = None
 
     def facts(self) -> Facts:
         return Facts(self.reason_code, self.brand, self.item, format_amount(self.amount), self.attempt_no,
@@ -194,6 +199,10 @@ class ConversationCore:
             return TurnOutput([self._bot(state, ndr, r.text, r.template_id)], Desk(state.desk_reason or "unclear"))
         if state.status in SILENT:
             return TurnOutput([])  # the desk replies, or the write result will
+        if asks_for_address(text):
+            shown = self._address_on_file(ndr, state)
+            if shown:
+                return TurnOutput(shown)  # answered by code: no model call, the address never leaves us
 
         inp = TurnInput(ndr.facts(), self.clock.now(), state.language, state.history()[:-1], safe,
                         state.mask_map, state.staged, self.slot_cfg, city=ndr.city,
@@ -379,6 +388,30 @@ class ConversationCore:
         return TurnOutput([self._bot(state, ndr, r.text, r.template_id)], Desk("change_after_write"), result)
 
     # --- helpers --------------------------------------------------------------------------------
+
+    def _address_on_file(self, ndr: NdrView, state: ConvState) -> list[Message]:
+        """"Which address do you have?" (27 Dec): the address on the NDR, or the new one once an address
+        change is written, from a template. The model's copy has placeholders only. If a read-back was
+        waiting for a yes, it is asked again, so the booking goes on. Nothing on the NDR: [] (the model
+        answers as before)."""
+        lang, booked = state.language, state.booked
+        if booked is not None and booked.action == "address" and booked.address is not None:
+            a, kind = booked.address, "address_on_file.updated"
+            real = format_address(a.line1, a.landmark, a.city, a.pincode, lang)
+            safe = format_address(a.line1_safe, a.landmark_safe, "[CITY]" if a.city else None, a.pincode_safe, lang)
+        elif (ndr.line1 or "").strip() and (ndr.pincode or "").strip():
+            kind = "address_on_file"
+            real = format_address(ndr.line1 or "", None, ndr.city, ndr.pincode or "", lang)
+            safe = format_address("[ADDRESS]", None, "[CITY]" if ndr.city else None, "[PINCODE]", lang)
+        else:
+            return []
+        r = render(kind, lang, brand=ndr.brand, address_text=real)
+        out = [self._bot(state, ndr, r.text, r.template_id,
+                         safe_text=render(kind, lang, brand=ndr.brand, address_text=safe).text)]
+        if state.staged is not None:
+            rb = readback(state.staged, lang, ndr.facts(), self.slot_cfg)
+            out.append(self._bot(state, ndr, rb.text, rb.template_id, safe_text=rb.safe_text))
+        return out
 
     def _bot(self, state: ConvState, ndr: NdrView, text: str, template_id: str | None,
              safe_text: str | None = None) -> Message:

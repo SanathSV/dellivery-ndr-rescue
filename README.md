@@ -65,7 +65,7 @@ In short:
 
 - **Code decides, the model talks.** The model only chooses tools (stage a re-attempt, an address, prepaid, a return; confirm; opt out; hand to the desk). Code checks dates, slots and pincodes, writes every fixed message (openers, read-backs, "booked", payment link) from templates in four languages, and blocks any reply that promises a refund or discount.
 - **Nothing is written without a yes.** A staged change is read back; only the customer's yes queues the TMS write.
-- **Personal data stays home.** Names, phones and stored addresses never go to Sarvam; every number a customer types becomes a placeholder such as `[PIN1]`; logs are masked.
+- **Personal data stays home.** Names, phones and stored addresses never go to Sarvam; every number a customer types becomes a placeholder such as `[PIN1]`; logs are masked. When a customer asks "which address do you have?", code answers from the NDR with a template and the model is not called (`backend/app/rules/address_ask.py`); the model's copy of that reply says `[ADDRESS]`, and a model reply containing such a placeholder is rewritten, never sent.
 - **STOP** is matched in code before anything else and recorded per TMS key. An agent can also opt a customer out from the desk, but never back in.
 - **One server process** (FastAPI, one worker) behind Caddy on EC2, with Postgres in Docker. Caddy also serves the pages, so one link does everything.
 
