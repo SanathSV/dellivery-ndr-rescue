@@ -105,6 +105,29 @@ async def test_the_desk_switch_for_the_night_pause_applies_at_the_next_tick(rig)
     assert await p.tick() == OPENED and await rig.opened() == ["NDRP00001"]
 
 
+async def test_the_desk_sees_ndrs_on_hold_and_what_they_wait_for(rig):
+    phone = "9600000077"  # like the sandbox: every test NDR has the same phone
+    await rig.add([ndr(1, "CUSTOMER_NOT_REACHABLE", phone=phone, attempted="2026-12-21T09:00:00.000Z"),
+                   ndr(2, "CUSTOMER_NOT_REACHABLE", phone=phone, attempted="2026-12-21T11:00:00.000Z")], new=True)
+    p = rig.pacer(new_only=True)
+    assert [(w["awb"], w["why"]) for w in await p.waiting()] == [("DLVP000002", "next"), ("DLVP000001", "next")]
+    assert await p.tick() == OPENED and await rig.opened() == ["NDRP00002"]  # the newest attempt first
+    held = await p.waiting()
+    assert len(held) == 1 and held[0]["awb"] == "DLVP000001" and held[0]["why"] == "phone_busy"
+    async with rig.sm() as s:
+        cid = await s.scalar(select(Conversation.id))
+    assert held[0]["blocked_by"] == {"conversation_id": cid, "awb": "DLVP000002", "state": "active"}
+    assert await p.tick() == EMPTY  # still one at a time: nothing is sent to it
+    rig.clock.advance(hours=12)  # 22:00 IST
+    await rig.add([ndr(3, "COD_NOT_READY")], new=True, seen=rig.clock.now())
+    by_awb = {w["awb"]: w for w in await p.waiting()}
+    assert by_awb["DLVP000003"]["why"] == "night_pause" and by_awb["DLVP000003"]["opener_at"] == "2026-12-23T08:00:00+05:30"
+    assert by_awb["DLVP000001"]["why"] == "phone_busy"  # the phone comes first: it waits after 08:00 too
+    async with rig.sm() as s, s.begin():
+        (await s.get(Conversation, cid)).state = "closed"
+    assert (await p.waiting())[0]["why"] == "night_pause"
+
+
 async def test_new_only_opens_new_arrivals_and_leaves_the_backlog_alone(rig):
     await rig.add([ndr(1, "FUTURE_DELIVERY_REQUESTED"), ndr(2, "COD_NOT_READY")])  # the backlog
     await rig.add([ndr(3, "CUSTOMER_REFUSED"), ndr(4, "CUSTOMER_NOT_REACHABLE")], new=True)

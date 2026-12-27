@@ -2,7 +2,8 @@
 DESK_PASSWORD. Every route but login needs `Authorization: Bearer <agent token>`.
 
     POST /api/desk/login {name, password}                 → {token, name, expires_at}
-    GET  /api/desk/conversations?tab&reason&language&source&brand&eval&q&limit   the live list + tab counts
+    GET  /api/desk/conversations?tab&reason&language&source&brand&eval&q&limit   the live list + tab counts;
+         Live and All also list `waiting_ndrs`: read from the TMS, no message yet, and why (27 Dec)
     GET  /api/desk/conversations/{id}                     NDR (with PII), transcript, timeline, jobs, actions
     POST /api/desk/conversations/{id}/claim | release | takeover | handback
     POST /api/desk/conversations/{id}/messages {text}     the agent writes (after a takeover)
@@ -180,11 +181,32 @@ async def listing(request: Request, agent: str = Depends(agent_of),
                    .where(Message.conversation_id.in_(ids))
                    .ext(distinct_on(Message.conversation_id)).order_by(Message.conversation_id, Message.id.desc()))
             last = {r.conversation_id: r for r in (await s.execute(sub)).all()}
+    waiting = await _waiting(svc, eval, reason, language, source, brand, q)
     return {
-        "counts": dict(zip(TABS.keys(), (int(n or 0) for n in counts))),
+        "counts": {**dict(zip(TABS.keys(), (int(n or 0) for n in counts))), "not_contacted": len(waiting)},
         "conversations": [_row(c, n, last.get(c.id)) for c, n in rows],
+        "waiting_ndrs": waiting if tab in ("live", "all") else [],
         "agent": agent,
     }
+
+
+async def _waiting(svc: Services, eval_mode: str, reason: str | None, language: str | None, source: str | None,
+                   brand: str | None, q: str | None) -> list[dict[str, Any]]:
+    """NDRs the pacer will open but hasn't yet (same phone busy, night pause, next in line). None
+    without a pacer (nothing would open them), in eval-only mode, or filtered to another source."""
+    if svc.pacer is None or eval_mode == "only" or (source and source != "pacer"):
+        return []
+    where: list[Any] = []
+    if reason:
+        where.append(Ndr.reason_code == reason)
+    if language:
+        where.append(Ndr.preferred_language == language)
+    if brand:
+        where.append(Ndr.brand == brand)
+    if q and q.strip():
+        like = f"%{q.strip()[:64]}%"
+        where.append(or_(Ndr.awb.ilike(like), Ndr.ndr_id.ilike(like), Ndr.customer_name.ilike(like)))
+    return await svc.pacer.waiting(where=tuple(where))
 
 
 def _row(c: Conversation, n: Ndr, last: Any) -> dict[str, Any]:

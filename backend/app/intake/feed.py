@@ -95,6 +95,8 @@ class FeedReader:
         self.max_yield_s = max_yield_s
         self._sleep = sleep
         self.first_read_done = asyncio.Event()
+        # Told how many NDRs were new after a read that found some (the desk's live list, 27 Dec). Must not block.
+        self.on_new: Callable[[int], None] | None = None
         self.last_full_read_started_at: datetime | None = None
         self.stats = FeedStats()
         self._task: asyncio.Task[None] | None = None
@@ -154,6 +156,8 @@ class FeedReader:
                                              "total": total, "rate_limited": self.stats.rate_limited})
         log.info("feed: full read of key %s: %d pages, %d NDRs (%d new), total %s",
                  self.key_id, pages, rows, new, total)
+        if new:
+            self._tell(new)
         return pages, rows, new
 
     async def tail_poll(self) -> int:
@@ -172,7 +176,15 @@ class FeedReader:
         if new:
             await self._event("feed_read_done", {"kind": "tail", "new": new, "total": self.stats.last_total})
             log.info("feed: %d new NDRs on key %s", new, self.key_id)
+            self._tell(new)
         return new
+
+    def _tell(self, new: int) -> None:
+        if self.on_new is not None:
+            try:
+                self.on_new(new)
+            except Exception:  # noqa: BLE001 - a listener must never stop the feed
+                log.exception("feed: on_new failed")
 
     async def _page(self, page: int) -> dict[str, Any]:
         for delay in (*self.retry_delays_s, None):

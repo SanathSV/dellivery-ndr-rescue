@@ -39,7 +39,7 @@ from app.engine.escalation import make_escalation
 from app.engine.timers import SilenceTimers
 from app.intake.feed import FeedReader
 from app.intake.pacer import Pacer
-from app.live.hub import Hub
+from app.live.hub import DESK as DESK_TOPIC, Hub
 from app.rules.silence import SilenceConfig, parse_quiet_hours
 from app.tms.pincodes import PincodeService
 from app.tms.queue import JobQueue
@@ -116,6 +116,7 @@ def create_app(settings: Settings | None = None, *, agent: Agent | None = None,
                                   lambda: queue.pending_writes(own), per_page=settings.feed_per_page,
                                   poll_interval_s=settings.poll_interval_s,
                                   full_read_interval_s=settings.full_read_interval_s, clock=clock)
+                feed.on_new = lambda n: webstate.hub.publish(DESK_TOPIC, {"type": "ndrs_arrived", "new": n})
                 feed.start()
                 svc.feed = feed
             if feed is not None and engine is not None and settings.pacer_enabled:

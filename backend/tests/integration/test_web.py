@@ -305,6 +305,34 @@ def test_the_night_pause_from_the_console(db_url):
         assert q["default"] == {"enabled": True, "start": "21:00", "end": "08:00"}
 
 
+class HeldPacer:
+    """Stands in for the pacer (off in these tests): one NDR on hold behind another conversation."""
+    def __init__(self):
+        self.where = None
+
+    async def waiting(self, *, where=(), limit=50):
+        self.where = where
+        return [{"awb": "DLVW000002", "ndr_id": "NDRW00002", "brand": "Plum", "reason_code": "CUSTOMER_NOT_REACHABLE",
+                 "customer_name": "Kavya Sharma", "language": "en", "cod_amount": 399.0, "new_arrival": True,
+                 "read_at": NOW.isoformat(), "why": "phone_busy", "opener_at": None,
+                 "blocked_by": {"conversation_id": "c_x", "awb": "DLVW000001", "state": "desk"}}]
+
+
+def test_the_live_list_shows_ndrs_not_contacted_yet(db_url):
+    with client(db_url, Tenants(), FakeLlm()) as c:
+        h = login(c)
+        assert c.get("/api/desk/conversations?tab=live", headers=h).json()["waiting_ndrs"] == []  # no pacer: none
+        held = HeldPacer()
+        c.app.state.services.pacer = held
+        live = c.get("/api/desk/conversations?tab=live&reason=CUSTOMER_NOT_REACHABLE", headers=h).json()
+        assert [w["awb"] for w in live["waiting_ndrs"]] == ["DLVW000002"] and live["counts"]["not_contacted"] == 1
+        assert live["waiting_ndrs"][0]["blocked_by"]["awb"] == "DLVW000001" and len(held.where) == 1
+        queue = c.get("/api/desk/conversations?tab=queue", headers=h).json()
+        assert queue["waiting_ndrs"] == [] and queue["counts"]["not_contacted"] == 1  # listed in Live and All only
+        assert c.get("/api/desk/conversations?tab=all&source=web", headers=h).json()["waiting_ndrs"] == []
+        assert c.get("/api/desk/conversations?tab=all&eval=only", headers=h).json()["waiting_ndrs"] == []
+
+
 def test_prepaid_off_for_a_brand_through_the_console(db_url):
     t = Tenants()
     with client(db_url, t, FakeLlm()) as c:

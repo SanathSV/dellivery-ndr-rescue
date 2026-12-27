@@ -71,10 +71,12 @@ async def test_full_read_follows_every_page_then_the_tail_finds_new_arrivals(ses
         assert await stored(sessionmaker) == 120 and await stored(sessionmaker, new_arrival=True) == 0
         assert [c.path for c in fake.calls] == ["/v1/ndr"] * 3
 
+        told: list[int] = []
+        r.on_new = told.append  # the desk's live list
         fake.add_ndr(ndr(500))  # a new NDR is added at the end of the feed
-        assert await r.tail_poll() == 1
+        assert await r.tail_poll() == 1 and told == [1]
         assert await stored(sessionmaker, new_arrival=True) == 1
-        assert await r.tail_poll() == 0  # stored once, by ndr_id
+        assert await r.tail_poll() == 0 and told == [1]  # stored once, by ndr_id; nothing new to tell
         assert await stored(sessionmaker) == 121
         async with sessionmaker() as s:
             done = (await s.scalars(select(Event).where(Event.type == "feed_read_done"))).all()

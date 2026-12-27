@@ -72,7 +72,7 @@ In short:
 - One server process: to run several, the conversation lock and live updates must move into Postgres (advisory locks, LISTEN/NOTIFY).
 - Street names and numbers written as words ("five six zero ...") still reach Sarvam unmasked.
 - Hindi, Tamil, Telugu and Kannada wording awaits a native speaker's review. Telugu and Kannada (added 25 Dec) are not covered by the model test. Other languages get a polite "we can write in English, Hindi, Tamil, Telugu or Kannada" reply.
-- Every sandbox test NDR has the same phone, so a STOP in one test chat silences later test NDRs on that tenant. And because a phone has one open conversation at a time, a new test NDR made in Postman gets its opener only once the previous test conversation is booked or closed (the desk's **+ Test NDR** opens its own at once).
+- Every sandbox test NDR has the same phone, so a STOP in one test chat silences later test NDRs on that tenant. And because a phone has one open conversation at a time, a new test NDR made in Postman gets its opener only once the previous test conversation is booked or closed (the desk's **+ Test NDR** opens its own at once). Meanwhile it shows on the desk under **Live → Not contacted yet**, on hold, with the AWB of the conversation it waits for; NDRs waiting for the night pause show there too.
 - Open client questions (rebooking after a booking, slot hours, default brand rules) are in the discovery note, section 7; the safe defaults are in use.
 
 ## Layout

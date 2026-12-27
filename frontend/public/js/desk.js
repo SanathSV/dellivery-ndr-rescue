@@ -119,7 +119,7 @@
   }
 
   function onNotice(msg) {
-    if (msg.type === "changed") {
+    if (msg.type === "changed" || msg.type === "ndrs_arrived") {
       later("list", loadList, 300);
       if (msg.conversation_id === selected) later("detail", loadDetail, 250);
       if (view === "metrics") later("metrics", loadMetrics, 2000);
@@ -127,6 +127,7 @@
       later("brands", loadBrands, 300);
     } else if (msg.type === "settings_changed") {
       later("night", loadNight, 300);
+      later("list", loadList, 300);
       if (view === "audit") later("audit", loadAudit, 600);
     }
   }
@@ -164,14 +165,14 @@
     call("/api/desk/conversations?" + p.toString()).then((r) => {
       if (!r.ok) { if (r.status !== 401) toast(r.data.error || "Could not load the list", true); return; }
       renderTabs(r.data.counts || {});
-      renderList(r.data.conversations || []);
+      renderList(r.data.conversations || [], r.data.waiting_ndrs || []);
     });
   }
 
   function renderTabs(counts) {
     const box = clear($("tabs"));
     TABS.forEach(([key, label]) => {
-      const n = counts[key] || 0;
+      const n = (counts[key] || 0) + (key === "live" || key === "all" ? counts.not_contacted || 0 : 0);
       box.appendChild(el("button", {
         type: "button", class: (key === tab ? "active" : "") + (key === "queue" && n > 0 ? " hot" : ""),
         onclick: () => { tab = key; loadList(); },
@@ -179,9 +180,35 @@
     });
   }
 
-  function renderList(rows) {
+  // An NDR read from the TMS with no message yet (27 Dec): the pacer opens it when it can. Every sandbox
+  // test NDR has the same phone, so a new one waits while an earlier conversation on it is open.
+  function waitingRow(w) {
+    const b = w.blocked_by;
+    const why = w.why === "phone_busy" ? chip("On hold: same phone", "amber")
+      : w.why === "night_pause" ? chip("Night pause", "blue") : chip("Opening now", "green");
+    const line = b
+      ? el("button", { type: "button", class: "held-link", title: "Open the conversation this NDR is waiting for",
+        onclick: () => open(b.conversation_id) }, ["Waiting for ", el("b", { text: b.awb }), " · " + b.conversation_id.slice(0, 10) + " (" + ((STATE[b.state] || [b.state])[0]).toLowerCase() + ") →"])
+      : el("div", { class: "preview", text: w.why === "night_pause" ? "Opener at " + new Date(w.opener_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" }) + " IST, when the night pause ends" : "The opener goes out within a few seconds" });
+    return el("div", { class: "item held" }, [
+      el("div", { class: "l1" }, [
+        el("span", { class: "who", text: (w.customer_name || "Customer") + " · " + w.awb }),
+        el("span", { class: "when", text: NDR.ago(w.read_at) === "now" ? "just read" : "read " + NDR.ago(w.read_at) + " ago" }),
+      ]),
+      el("div", { class: "l2" }, [chip("Not sent"), chip(REASON[w.reason_code] || w.reason_code), why]),
+      line,
+    ]);
+  }
+
+  function renderList(rows, waiting) {
     const list = clear($("list"));
-    if (!rows.length) {
+    waiting = waiting || [];
+    if (waiting.length) {
+      list.appendChild(el("div", { class: "list-head", text: "Not contacted yet · " + waiting.length }));
+      waiting.forEach((w) => list.appendChild(waitingRow(w)));
+      if (rows.length) list.appendChild(el("div", { class: "list-head", text: "Conversations" }));
+    }
+    if (!rows.length && !waiting.length) {
       list.appendChild(el("div", { class: "empty-list", text: tab === "queue" ? "Nothing needs a person right now." : "No conversations here." }));
       return;
     }
