@@ -64,7 +64,8 @@ ALLOWED: dict[str, set[str]] = {
                        "app.tms.pincodes", "app.tms.queue", "app.tms.registry"},
     "app.api.sockets": set(),
     "app.api.chat": {"app.api.common", "app.api.sockets", "app.api", "app.auth", "app.engine.engine",
-                     "app.engine.events", "app.live", "app.models", "app.rules"},
+                     "app.engine.events", "app.live", "app.models", "app.rules", "app.speech"},
+    "app.speech": set(),  # voice notes: HTTP to Sarvam only
     "app.api.desk": {"app.api.common", "app.api.sockets", "app.api", "app.auth", "app.desk", "app.engine.engine",
                      "app.engine.events", "app.live", "app.models", "app.rules", "app.templates", "app.tms.client",
                      "app.tms.ndrs"},
@@ -73,7 +74,7 @@ ALLOWED: dict[str, set[str]] = {
     "app.api.test_mode": {"app.api.common", "app.clock", "app.engine.engine", "app.models", "app.tms.fake",
                           "app.tms.ndrs", "app.tms.pincodes"},
     "app.main": {"app.agent.factory", "app.agent.harness", "app.api", "app.auth", "app.clock", "app.config", "app.db",
-                 "app.desk.brands", "app.desk.quiet_hours", "app.logs", "app.engine.engine", "app.engine.escalation", "app.engine.timers",
+                 "app.desk.brands", "app.desk.quiet_hours", "app.logs", "app.speech", "app.engine.engine", "app.engine.escalation", "app.engine.timers",
                  "app.intake", "app.live", "app.rules", "app.tms.pincodes", "app.tms.queue", "app.tms.registry"},
 }
 

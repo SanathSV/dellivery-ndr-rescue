@@ -43,14 +43,35 @@
       <div class="banner" id="banner" hidden></div>
       <div class="messages" id="messages" aria-live="polite"></div>
       <div class="quick" id="quick" hidden></div>
+      <p class="voice-hint" id="voice-hint" role="status" hidden></p>
+      <div class="rec" id="rec" hidden>
+        <span class="rec-dot" aria-hidden="true"></span><span class="rec-time" id="rec-time">0:00</span>
+        <span class="rec-max" id="rec-max">/ 0:25</span>
+        <button type="button" class="rec-cancel" id="rec-cancel">Cancel</button>
+        <button type="button" class="rec-stop" id="rec-stop">Done</button>
+      </div>
       <form class="composer" id="composer" autocomplete="off">
         <textarea id="text" rows="1" maxlength="1000" placeholder="Type a message" aria-label="Message"></textarea>
+        <button class="mic" id="mic" type="button" aria-label="Record a voice note" title="Record a voice note" hidden>
+          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M12 14.5a3.5 3.5 0 0 0 3.5-3.5V5.5a3.5 3.5 0 1 0-7 0V11a3.5 3.5 0 0 0 3.5 3.5Zm6-3.5a1 1 0 1 0-2 0 4 4 0 0 1-8 0 1 1 0 1 0-2 0 6 6 0 0 0 5 5.91V19H8.5a1 1 0 1 0 0 2h7a1 1 0 1 0 0-2H13v-2.09A6 6 0 0 0 18 11Z"/></svg>
+        </button>
         <button class="send" id="send" type="submit" aria-label="Send">
           <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M3.4 20.4 21 12 3.4 3.6 3.4 10l12.6 2-12.6 2z"/></svg>
         </button>
       </form>
     </main>
   </div>
+  <dialog id="voice-dialog" class="voice-dialog" aria-labelledby="voice-title">
+    <form method="dialog">
+      <h2 id="voice-title">Before you record</h2>
+      <p id="voice-body"></p>
+      <p class="voice-note" id="voice-note"></p>
+      <div class="voice-actions">
+        <button type="button" class="ghost" id="voice-cancel">Cancel</button>
+        <button type="button" class="primary" id="voice-ok">Record</button>
+      </div>
+    </form>
+  </dialog>
   <script src="/js/config.js"></script>
   <script src="/js/api.js"></script>
   <script src="/js/live.js"></script>

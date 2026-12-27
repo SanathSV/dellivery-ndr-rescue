@@ -37,4 +37,7 @@ Two files, both git-ignored and never committed:
 | `LOGIN_MAX_MISSES` | 10 | wrong desk passwords per IP before a lock (`CHAT_LOCKOUT_S`) |
 | `CORS_ORIGINS` | localhost:5000 / 8080 | sites allowed to call the API from a browser (comma separated, no `*`); also the WebSocket origin check |
 | `DEMO_NDR_ENABLED` | false | the desk's "+ Test NDR" button |
+| `VOICE_NOTES_ENABLED` | false | the mic in the customer chat: a voice note (25 s at most) goes to Sarvam speech-to-text (`SARVAM_API_KEY`), and the text comes back into the message box for the customer to check and send. The audio is not stored and can't be masked, so the page warns before every recording; set the Sarvam workspace to 0-day retention first |
+| `STT_MODEL` / `STT_MODE` | `saaras:v4` / `transcribe` | Sarvam's speech model, and the script of the text (`transcribe`: native script; `translit`: Latin; `codemix`: mixed) |
+| `VOICE_NOTE_MAX_BYTES` | 1500000 | larger recordings are refused (413) |
 | `RTO_COST_MIN_INR` · `RTO_COST_MAX_INR` · `ASSUMED_DELIVERY_SUCCESS` | 150 · 200 · 0.70 | the RTO-cost estimate on the Numbers page (0.70 is Ritu's target, not a measurement) |

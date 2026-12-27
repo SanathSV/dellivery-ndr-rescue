@@ -44,6 +44,8 @@ Against the problem statement (M = mandatory, G = good to have). "Done" means it
 | G2 Config per brand: tone, allowed actions, languages | Partial | Desk → Brands, per brand and audited: paying online on/off, the high-value check on/off, and its threshold. Tone and languages per brand are not built |
 | Bonus: pincode serviceability check | Done | Asked of the TMS before any address read-back |
 | Bonus: replies in Tamil and Hindi script | Done | Also Telugu and Kannada (25 Dec), not covered by the model test |
+| Extra: opt-out from the desk (27 Dec) | Done | A conversation's details show an **Opt-out** switch: on when the customer opted out (STOP, the bot's opt-out tool, or the TMS said so), with who and when. Any agent can switch it on when a customer asks in other words or on a call: no message goes out, the phone is blocked on that TMS key and the TMS is told (the same P0 write as STOP). One way only. **Audit → Opt-outs only** lists every opt-out |
+| Extra: voice notes in the customer chat (27 Dec) | Done, behind `VOICE_NOTES_ENABLED` | Mic in the chat → Sarvam speech-to-text (`saaras:v4`) → the text lands in the message box, and the customer checks it before sending, so STOP and masking still apply. A warning before every recording: nothing private, type the address. The audio is never stored |
 | Bonus: outbound voice call | Not built | The no-reply step is one swappable class (`backend/app/engine/escalation.py`); today it hands to the desk |
 
 ## How this was built (AI usage)
@@ -64,7 +66,7 @@ In short:
 - **Code decides, the model talks.** The model only chooses tools (stage a re-attempt, an address, prepaid, a return; confirm; opt out; hand to the desk). Code checks dates, slots and pincodes, writes every fixed message (openers, read-backs, "booked", payment link) from templates in four languages, and blocks any reply that promises a refund or discount.
 - **Nothing is written without a yes.** A staged change is read back; only the customer's yes queues the TMS write.
 - **Personal data stays home.** Names, phones and stored addresses never go to Sarvam; every number a customer types becomes a placeholder such as `[PIN1]`; logs are masked.
-- **STOP** is matched in code before anything else and recorded per TMS key.
+- **STOP** is matched in code before anything else and recorded per TMS key. An agent can also opt a customer out from the desk, but never back in.
 - **One server process** (FastAPI, one worker) behind Caddy on EC2, with Postgres in Docker. Caddy also serves the pages, so one link does everything.
 
 **Known limits**

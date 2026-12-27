@@ -724,6 +724,33 @@ class Engine:
                                 conv_updates={"taken_over_by": None, "taken_over_at": None,
                                               "claimed_by": None, "claimed_at": None})
 
+    async def desk_opt_out(self, cid: str, agent: str) -> bool:
+        """The agent opts the customer out (27 Dec): they asked in words the bot didn't act on, or on a call.
+        Like STOP: an opt_outs row for the phone on this TMS tenant (nothing more is ever sent to it) and the
+        TMS is told (a P0 opt-out write). Unlike STOP, no message goes out: not even a confirmation.
+        Any agent may do it, whoever holds the conversation: safety before ownership. One way only: the
+        desk can't opt a customer back in. Returns False when it was already done."""
+        async with self._lock(cid):
+            loaded = await self._load(cid)
+            conv, ndr, state = loaded.conv, loaded.ndr, loaded.state
+            if conv.is_eval:
+                raise DeskError(409, "a judges' conversation: only the customer's own STOP opts out there")
+            if not ndr.phone:
+                raise DeskError(422, "this NDR has no phone number to opt out")
+            if loaded.phone_opted_out and state.status == "opted_out":
+                return False
+            clock = self._clock_for(conv)
+            prev = state.status
+            # Before saving, as for STOP: the queue is idempotent (one opt-out write per NDR).
+            await self.queue.enqueue_write(action="opt-out", tms_key_id=conv.tms_key_id, awb=ndr.awb,
+                                           ndr_id=ndr.ndr_id, ndr_pk=ndr.id, conversation_id=conv.id)
+            state.status, state.staged = "opted_out", None
+            await self._persist(cid, ndr, state, len(state.messages), clock, actor=f"agent:{agent}",
+                                opt_out_source=f"desk:{agent}"[:40],  # opt_outs.source is 40 chars
+                                also=(("opted_out", {"by": "desk", "agent": agent, "from_state": prev}),),
+                                conv_updates={"taken_over_by": None, "taken_over_at": None})
+        return True
+
     # --- desk helpers ---
 
     @staticmethod
@@ -1023,7 +1050,7 @@ class Engine:
                        turn: TurnOutput | None = None, prev_status: str | None = None, job_id: int | None = None,
                        parent_id: int | None = None,
                        booking: dict[str, Any] | None = None, extra_event: tuple[str, dict[str, Any]] | None = None,
-                       record_tms_opt_out: bool = False, reminded: bool = False,
+                       record_tms_opt_out: bool = False, opt_out_source: str | None = None, reminded: bool = False,
                        also: tuple[tuple[str, dict[str, Any]], ...] = (), actor: str = "engine",
                        conv_updates: dict[str, Any] | None = None) -> list[str]:
         """Save one step (a turn, a write result, a reminder, the no-reply step) in one short transaction,
@@ -1057,8 +1084,8 @@ class Engine:
             # Timeline order: the customer's message, what it caused, then the bot's replies.
             await self._add_messages(s, conv, [m for m in new if m.role == "customer"], now)
 
-            if (isinstance(effect, OptOut) or record_tms_opt_out) and ndr.phone:
-                source = f"conversation:{cid}" if isinstance(effect, OptOut) else "tms:opted_out"
+            if (isinstance(effect, OptOut) or record_tms_opt_out or opt_out_source) and ndr.phone:
+                source = opt_out_source or (f"conversation:{cid}" if isinstance(effect, OptOut) else "tms:opted_out")
                 await s.execute(pg_insert(OptOutRow).values(tms_key_id=ndr.tms_key_id, phone=ndr.phone,
                                                             source=source, at=now)
                                 .on_conflict_do_nothing(index_elements=[OptOutRow.tms_key_id, OptOutRow.phone]))

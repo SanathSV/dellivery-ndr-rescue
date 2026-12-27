@@ -48,6 +48,8 @@ class Services:
     pacer: Any = None  # app.intake.pacer.Pacer, when PACER_ENABLED
     brands: Any = None  # app.desk.brands.BrandBook (Phase 4)
     quiet_hours: Any = None  # app.desk.quiet_hours.QuietHoursSwitch: the night pause the desk can change
+    speech: Any = None  # app.speech.SarvamSpeech, when VOICE_NOTES_ENABLED (27 Dec)
+    voice_note_max_bytes: int = 1_500_000
 
 
 @dataclass

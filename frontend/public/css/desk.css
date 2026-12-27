@@ -208,6 +208,15 @@ label.check.inline { margin: 0; }
   background: #1f2937; color: #fff; box-shadow: 0 10px 30px rgba(0, 0, 0, .25); z-index: 10; max-width: 90vw; }
 .toast.bad { background: var(--danger); }
 
+/* opt-out (27 Dec): a one-way switch in the conversation's details */
+.optout-row { display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer; }
+.optout-row b { font-size: 13.5px; }
+.optout .switch input:checked + span { background: var(--danger); }
+.optout .switch input:disabled + span { opacity: .75; cursor: not-allowed; }
+.optout .switch input:disabled:not(:checked) + span { opacity: .45; }
+.optout.on b { color: #9b2c20; }
+.audit-filter { display: flex; align-items: center; gap: 6px; margin: 0 12px 0 0; font-size: 13px; white-space: nowrap; cursor: pointer; }
+
 /* the night pause (26 Dec): a pill in the top bar, and its dialog */
 .night { display: inline-flex; align-items: center; gap: 7px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 20px;
   background: #fff; color: var(--ink); font-size: 12.5px; font-weight: 600; white-space: nowrap; }

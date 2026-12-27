@@ -182,6 +182,48 @@ def test_desk_login_and_the_live_list(db_url):
         assert {"claim", "takeover", "reattempt", "rto", "close"} <= set(d["actions"])
 
 
+def test_an_agent_opts_a_customer_out_one_way_and_it_is_audited(db_url):
+    t, llm = Tenants(), FakeLlm()
+    with client(db_url, t, llm) as c:
+        h, h2 = login(c, "Priya Nair"), login(c, "Ravi")
+        s = chat_start(c)
+        cid, chat = s["conversation_id"], bearer(s["session"])
+        d = c.get(f"/api/desk/conversations/{cid}", headers=h).json()
+        assert (d["can_opt_out"], d["opt_out"], d["phone_opted_out"]) == (True, None, False)
+        assert isinstance(d["other_ndrs_same_phone"], int)
+        assert c.post(f"/api/desk/conversations/{cid}/claim", headers=h).json()["ok"]
+        # Ravi doesn't hold it, but an opt-out is safety: any agent may make it
+        r = c.post(f"/api/desk/conversations/{cid}/actions", headers=h2, json={"action": "opt_out"})
+        assert r.status_code == 200 and r.json()["state"] == "opted_out" and r.json()["messages"] == []
+        d = c.get(f"/api/desk/conversations/{cid}", headers=h).json()
+        assert d["state"] == "opted_out" and d["phone_opted_out"] and d["can_opt_out"] is False
+        assert d["opt_out"]["source"] == "desk:Ravi" and d["opt_out"]["at"]
+        assert [j["action"] for j in d["jobs"]] == ["opt-out"]  # the TMS is told, like a STOP
+        assert c.post(f"/api/desk/conversations/{cid}/actions", headers=h2, json={"action": "opt_out"}).status_code == 200
+        assert [j["action"] for j in c.get(f"/api/desk/conversations/{cid}", headers=h).json()["jobs"]] == ["opt-out"]
+        bot_before = sum(m["from"] == "bot" for m in c.get("/api/chat/messages", headers=chat).json()["messages"])
+        c.post("/api/chat/messages", headers=chat, json={"text": "hello? when is my parcel coming"})
+        msgs = c.get("/api/chat/messages", headers=chat).json()["messages"]
+        assert sum(m["from"] == "bot" for m in msgs) == bot_before and llm.requests == []  # nothing more is sent
+        audit = [e for e in c.get("/api/desk/audit", headers=h).json()["events"] if e["type"] == "opted_out"]
+        assert [(e["actor"], e["data"]["by"]) for e in audit] == [("agent:Ravi", "desk")]
+        # a judges' conversation: only their own STOP
+        ev = c.post("/api/eval/conversations", json={"awb": "DLVW000009", "tms_api_key": JUDGE_KEY}).json()
+        r = c.post(f"/api/desk/conversations/{ev['conversation_id']}/actions", headers=h, json={"action": "opt_out"})
+        assert r.status_code == 409
+
+
+def test_a_customers_stop_shows_in_the_audit_and_the_switch_is_on(db_url):
+    with client(db_url, Tenants(), FakeLlm()) as c:
+        h = login(c)
+        s = chat_start(c)
+        c.post("/api/chat/messages", headers=bearer(s["session"]), json={"text": "STOP"})
+        d = c.get(f"/api/desk/conversations/{s['conversation_id']}", headers=h).json()
+        assert d["opt_out"]["source"].startswith("conversation:") and d["can_opt_out"] is False
+        audit = [e for e in c.get("/api/desk/audit", headers=h).json()["events"] if e["type"] == "opted_out"]
+        assert len(audit) == 1 and not audit[0]["actor"].startswith("agent:") and audit[0]["data"]["by"] == "stop"
+
+
 def test_takeover_and_hand_back_through_the_api(db_url):
     t, llm = Tenants(), FakeLlm()
     with client(db_url, t, llm) as c:
@@ -303,6 +345,54 @@ def test_the_night_pause_from_the_console(db_url):
         q = c.get("/api/desk/settings", headers=login(c)).json()["quiet_hours"]
         assert (q["enabled"], q["start"], q["end"], q["updated_by"]) == (False, "09:30", "11:00", "Priya Nair")
         assert q["default"] == {"enabled": True, "start": "21:00", "end": "08:00"}
+
+
+class FakeSpeech:
+    def __init__(self, text="kal shaam ko bhej do", fail=None):
+        self.text, self.fail, self.calls = text, fail, []
+
+    async def transcribe(self, audio, content_type):
+        from app.speech import SpeechError, Transcript
+        self.calls.append((len(audio), content_type))
+        if self.fail:
+            raise SpeechError(self.fail, 503)
+        return Transcript(self.text, "hi-IN")
+
+    async def aclose(self):
+        pass
+
+
+def test_a_voice_note_comes_back_as_text_for_the_customer_to_check(db_url):
+    t = Tenants()
+    with client(db_url, t, FakeLlm()) as c:
+        start = chat_start(c)
+        s = {"Authorization": f"Bearer {start['session']}"}
+        assert start["voice_notes"] is False
+        audio = b"\x1aE\xdf\xa3" + b"\x00" * 4000
+        assert c.post("/api/chat/voice", headers={**s, "Content-Type": "audio/webm"}, content=audio).status_code == 404
+        fake = FakeSpeech()
+        c.app.state.services.speech = fake
+        assert c.get("/api/chat/messages", headers=s).json()["voice_notes"] is True  # the page shows the mic
+        before = len(c.get("/api/chat/messages", headers=s).json()["messages"])
+        r = c.post("/api/chat/voice", headers={**s, "Content-Type": "audio/webm;codecs=opus"}, content=audio)
+        assert r.status_code == 200 and r.json() == {"text": "kal shaam ko bhej do", "language": "hi-IN"}
+        assert fake.calls == [(len(audio), "audio/webm;codecs=opus")]
+        assert len(c.get("/api/chat/messages", headers=s).json()["messages"]) == before  # nothing sent: the customer decides
+        assert c.post("/api/chat/voice", content=audio, headers={"Content-Type": "audio/webm"}).status_code == 401
+        assert c.post("/api/chat/voice", headers={**s, "Content-Type": "text/plain"}, content=audio).status_code == 415
+        assert c.post("/api/chat/voice", headers={**s, "Content-Type": "audio/webm"}, content=b"x" * 100).status_code == 422
+        c.app.state.services.voice_note_max_bytes = 3000
+        assert c.post("/api/chat/voice", headers={**s, "Content-Type": "audio/webm"}, content=audio).status_code == 413
+    with client(db_url, t, FakeLlm()) as c:
+        start = chat_start(c)
+        s = {"Authorization": f"Bearer {start['session']}", "Content-Type": "audio/webm"}
+        c.app.state.services.speech = FakeSpeech(fail="busy")
+        r = c.post("/api/chat/voice", headers=s, content=audio)
+        assert r.status_code == 503 and "try again" in r.json()["error"]
+        h = login(c)
+        cid = start["conversation_id"]
+        kinds = [e["type"] for e in c.get(f"/api/desk/conversations/{cid}", headers=h).json()["timeline"]]
+        assert "voice_note_transcribed" in kinds and "voice_note_failed" in kinds
 
 
 class HeldPacer:

@@ -3,6 +3,7 @@
     POST /api/chat/start {awb, phone_last4}   → {session, conversation_id, state, agent, messages, quick_replies}
     GET  /api/chat/messages?after=<id>        everything after the page's last message id
     POST /api/chat/messages {text, after}     one customer message, answered after the turn is acted on
+    POST /api/chat/voice  (body: the audio)   a voice note → {text}, for the customer to check and send (27 Dec)
     WS   /ws/chat  first frame {"type": "auth", "session", "after"}; then the server pushes new messages
 
 The session is a signed token for ONE conversation (Authorization: Bearer). The customer proves who
@@ -34,6 +35,7 @@ from app.live.hub import conversation_topic
 from app.models import Conversation, Message, Ndr
 from app.rules import identity
 from app.rules.brands import defaults, is_high_value
+from app.speech import SpeechError
 
 router = APIRouter(prefix="/api/chat")
 socket_router = APIRouter()
@@ -49,7 +51,14 @@ CUSTOMER_STATE = {"active": "open", "awaiting_confirm": "open", "writing": "conf
                   "handoff_pending": "team", "booked": "done", "returned": "done", "closed": "done",
                   "opted_out": "opted_out"}
 MAX_MESSAGES_PER_MIN = 12
+MAX_VOICE_PER_MIN = 4
 _recent: dict[str, deque[float]] = {}
+_recent_voice: dict[str, deque[float]] = {}
+SPEECH_ERROR = {
+    "bad_audio": (422, "We couldn't hear that recording. Please try again, or type your message."),
+    "busy": (503, "Voice notes are busy right now. Please try again in a minute, or type your message."),
+    "unavailable": (503, "Voice notes aren't working right now. Please type your message."),
+}
 _starting: dict[int, asyncio.Lock] = {}  # one start per NDR at a time: two tabs never make two conversations
 
 
@@ -85,7 +94,7 @@ async def snapshot(svc: Services, cid: str, after: int = 0) -> dict[str, Any] | 
     return {
         "conversation_id": cid, "brand": brand, "language": conv.language,
         "state": "team" if conv.taken_over_by else CUSTOMER_STATE.get(conv.state, "open"),
-        "agent": agent, "quick_replies": quick,
+        "agent": agent, "quick_replies": quick, "voice_notes": svc.speech is not None,
         "messages": [{"id": m.id, "from": m.sender, "author": (m.author or "").split(" ")[0] or None,
                       "text": m.text, "at": m.created_at.isoformat()} for m in rows],
     }
@@ -135,7 +144,7 @@ async def send(body: ChatIn, request: Request, authorization: str | None = Heade
         return error(401, "your chat session has ended: open the chat again")
     if svc.engine is None:
         return error(503, "the chat is not available right now")
-    if not _allow(cid):
+    if not _allow(cid, _recent, MAX_MESSAGES_PER_MIN):
         return error(429, "You're sending messages very fast. Please wait a moment.")
     async with svc.sessionmaker() as s:
         conv = await s.get(Conversation, cid)
@@ -146,6 +155,46 @@ async def send(body: ChatIn, request: Request, authorization: str | None = Heade
     except ConversationNotFound:
         return error(404, "unknown conversation")
     return await snapshot(svc, cid, body.after)
+
+
+@router.post("/voice")
+async def voice(request: Request, authorization: str | None = Header(default=None),
+                content_type: str | None = Header(default=None)) -> Any:
+    """A voice note (the request body is the audio) → its text. Nothing is added to the conversation: the
+    page puts the text in the message box, the customer checks it and sends it as a normal message."""
+    svc = services(request)
+    if svc.speech is None:
+        return error(404, "voice notes are off")
+    cid = _session(request, authorization)
+    if cid is None:
+        return error(401, "your chat session has ended: open the chat again")
+    if not (content_type or "").lower().startswith("audio/"):
+        return error(415, "send the recording as audio")
+    if not _allow(cid, _recent_voice, MAX_VOICE_PER_MIN):
+        return error(429, "That's a lot of voice notes. Please wait a moment.")
+    audio = bytearray()
+    async for chunk in request.stream():  # stop reading at the limit: never hold a huge body
+        audio += chunk
+        if len(audio) > svc.voice_note_max_bytes:
+            return error(413, "That recording is too long. Please keep it under 25 seconds.")
+    if len(audio) < 500:
+        return error(422, SPEECH_ERROR["bad_audio"][1])
+    async with svc.sessionmaker() as s:
+        conv = await s.get(Conversation, cid)
+    if conv is None or conv.source not in SERVED:
+        return error(404, "unknown conversation")
+    try:
+        heard = await svc.speech.transcribe(bytes(audio), content_type or "")
+    except SpeechError as e:
+        await _event(svc, "voice_note_failed", conv.ndr_pk, cid, {"why": e.kind, "status": e.status, "bytes": len(audio)})
+        status, message = SPEECH_ERROR.get(e.kind, SPEECH_ERROR["unavailable"])
+        return error(status, message)
+    # The event keeps sizes and the language, never the words (events hold no customer text).
+    await _event(svc, "voice_note_transcribed", conv.ndr_pk, cid,
+                 {"bytes": len(audio), "language": heard.language_code, "chars": len(heard.text)})
+    if not heard.text:
+        return error(422, SPEECH_ERROR["bad_audio"][1])
+    return {"text": heard.text[:1000], "language": heard.language_code}
 
 
 @socket_router.websocket("/ws/chat")
@@ -231,14 +280,14 @@ def _now(svc: Services) -> datetime:
     return svc.engine.clock.now() if svc.engine is not None else datetime.now(timezone.utc)
 
 
-def _allow(cid: str) -> bool:
+def _allow(cid: str, recent: dict[str, deque[float]], per_min: int) -> bool:
     now = time.monotonic()
-    q = _recent.setdefault(cid, deque())
+    q = recent.setdefault(cid, deque())
     while q and now - q[0] > 60:
         q.popleft()
-    if len(q) >= MAX_MESSAGES_PER_MIN:
+    if len(q) >= per_min:
         return False
     q.append(now)
-    if len(_recent) > 20_000:
-        _recent.pop(next(iter(_recent)))
+    if len(recent) > 20_000:
+        recent.pop(next(iter(recent)))
     return True

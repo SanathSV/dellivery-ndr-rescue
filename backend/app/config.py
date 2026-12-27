@@ -105,6 +105,14 @@ class Settings(BaseSettings):
     chat_lockout_s: float = 900.0  # 15 min
     login_max_misses: int = 10  # wrong desk passwords per client address before a lockout
     demo_ndr_enabled: bool = False  # the console's "+ Test NDR" button (POST /v1/sandbox/ndr on our key, D11)
+    # Voice notes in the web chat (27 Dec): Sarvam speech-to-text (SARVAM_API_KEY). The customer reads the
+    # text and sends it as a normal message. Off by default: the audio reaches Sarvam unmasked, so set the
+    # Sarvam workspace to keep no data (0-day retention) and get the client's OK before switching it on.
+    voice_notes_enabled: bool = False
+    stt_model: str = "saaras:v4"
+    stt_mode: str = "transcribe"  # native script; "translit" = Latin script, "codemix" = mixed
+    stt_timeout_s: float = 20.0
+    voice_note_max_bytes: int = 1_500_000  # 25 s of browser audio is ~0.1-0.4 MB
     # Metrics (spec §8, PHASE_04 D12): the brief's RTO cost per return, and an ASSUMED share of re-attempts
     # that deliver. 0.70 is Ritu's target ("re-attempt success above 70%"), not a measured number.
     rto_cost_min_inr: float = 150.0

@@ -111,6 +111,34 @@ input:focus { border-color: var(--accent); background: #fff; box-shadow: 0 0 0 3
 .send:active { transform: scale(.94); }
 .send:disabled { opacity: .5; }
 
+/* voice notes (27 Dec): the mic, its "before you record" dialog, the recording bar */
+.mic { flex: none; width: 46px; height: 46px; border-radius: 50%; border: 1px solid #c7d4c3; display: grid; place-items: center;
+  color: #26734e; background: #fff; cursor: pointer; transition: transform .1s; }
+.mic:active { transform: scale(.94); }
+.mic:disabled { opacity: .5; cursor: progress; }
+.voice-hint { flex: none; margin: 0; padding: 6px 14px; font-size: 13px; text-align: center; color: #3c5a47; background: #eef5e6; }
+.voice-hint.bad { color: #8a2c1d; background: #fbebe6; }
+.rec { flex: none; display: flex; align-items: center; gap: 10px; padding: 10px 14px; padding-bottom: max(10px, env(safe-area-inset-bottom));
+  background: #f8faf4; border-top: 1px solid #d7dfd0; }
+.rec-dot { width: 12px; height: 12px; border-radius: 50%; background: #d4442b; animation: recpulse 1.2s ease-in-out infinite; }
+@keyframes recpulse { 50% { opacity: .35; } }
+.rec-time { font: 600 16px/1 ui-monospace, Consolas, monospace; color: #1d2b22; }
+.rec-max { flex: 1; font-size: 13px; color: #6b7a70; }
+.rec button { font: inherit; font-weight: 600; min-height: 44px; padding: 0 18px; border-radius: 22px; cursor: pointer; }
+.rec-cancel { border: 1px solid #c7d4c3; background: #fff; color: #3c5a47; }
+.rec-stop { border: 0; background: var(--accent); color: #fff; }
+.voice-dialog { border: 0; border-radius: 18px; padding: 0; width: min(400px, 92vw); box-shadow: 0 20px 60px rgba(16, 36, 24, .35); }
+.voice-dialog::backdrop { background: rgba(17, 32, 24, .5); }
+.voice-dialog form { padding: 22px 22px 18px; }
+.voice-dialog h2 { margin: 0 0 10px; font: 500 24px/1.15 Georgia, serif; color: #194835; letter-spacing: -.02em; }
+.voice-dialog p { margin: 0 0 10px; line-height: 1.5; color: #2f4337; }
+.voice-dialog .voice-note { font-size: 13.5px; color: #5a6b60; }
+.voice-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.voice-actions button { width: auto; margin: 0; font: inherit; font-weight: 600; font-size: 15px; min-height: 44px; padding: 0 20px; border-radius: 22px; cursor: pointer; }
+.voice-actions .ghost { border: 1px solid #c7d4c3; background: #fff; color: #3c5a47; }
+.voice-actions .primary { border: 0; background: var(--accent); color: #fff; }
+@media (prefers-reduced-motion: reduce) { .rec-dot { animation: none; } }
+
 /* Shipment label and messenger surfaces */
 :root { --bar: #194835; --bar-2: #265a42; --accent: #26734e; --bg: #eef0e5; --out: #dbf3b7; --radius: 17px; }
 body { background: #dfe6da; }

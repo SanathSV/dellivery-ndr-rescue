@@ -384,7 +384,7 @@
         chip(REASON[d.reason_code] || d.reason_code),
         d.desk_reason ? chip(DESK_REASON[d.desk_reason] || d.desk_reason, ["desk", "handoff_pending"].includes(d.state) ? "red" : "") : null,
         d.is_eval ? chip("eval (judges)", "violet") : null,
-        d.phone_opted_out ? chip("STOP: opted out", "red") : null,
+        d.phone_opted_out && d.state !== "opted_out" ? chip("Phone opted out", "red") : null,
       ]),
       el("div", { class: "sub", text: [d.awb, d.brand, NDR.rupees(d.cod_amount) + " " + (d.ndr.payment_mode || ""), LANG[d.language] || d.language,
         "via " + d.source, WAITING[d.waiting_on]].filter(Boolean).join(" · ") }),
@@ -438,7 +438,7 @@
 
   function composerMode(d) {
     if (d.actions.includes("message")) return "message";
-    if (d.phone_opted_out || d.state === "opted_out") return "This customer said STOP: no more messages can be sent.";
+    if (d.phone_opted_out || d.state === "opted_out") return "This customer opted out: no more messages can be sent.";
     if (d.taken_over_by && d.taken_over_by !== me.name) return d.taken_over_by + " is replying to this customer.";
     if (d.claimed_by && d.claimed_by !== me.name) return d.claimed_by + " has claimed this conversation.";
     return "Take over the chat to write to the customer: the bot pauses while you reply.";
@@ -515,6 +515,7 @@
     side.hidden = false;
     $("view-inbox").classList.remove("no-side");
     const n = d.ndr;
+    side.appendChild(sect("Messages to this customer", optOutBox(d)));
     side.appendChild(sect("Customer and shipment", el("dl", { class: "kv" }, kv([
       ["Name", n.customer_name], ["Phone", n.phone], ["AWB", n.awb], ["NDR", n.ndr_id], ["Brand", n.brand],
       ["Amount", NDR.rupees(n.cod_amount) + " " + (n.payment_mode || "")],
@@ -559,6 +560,47 @@
     side.appendChild(sect("Timeline", tl));
   }
 
+  // Opt-out (27 Dec): on when the phone opted out (STOP, the bot, an agent, or the TMS said so). Any agent
+  // can switch it on (the customer asked in other words, or on a call); the desk never switches it off.
+  function optOutBox(d) {
+    const on = !!d.opt_out || d.state === "opted_out";
+    const input = el("input", { type: "checkbox", checked: on, "aria-label": "Opt this customer out" });
+    input.disabled = on || !d.can_opt_out;
+    input.addEventListener("change", () => {
+      if (!input.checked) return;
+      const others = d.other_ndrs_same_phone || 0;
+      if (!window.confirm("Opt this customer out?\n\nNo more messages go to this phone on this TMS key, and the TMS is told. " +
+        (others ? "The phone has " + others + " other NDR" + (others === 1 ? "" : "s") + " on this key: they won't be messaged either. " : "") +
+        "This can't be undone from the desk.")) { input.checked = false; return; }
+      input.disabled = true;
+      call(`/api/desk/conversations/${encodeURIComponent(d.conversation_id)}/actions`, { method: "POST", body: { action: "opt_out" } }).then((r) => {
+        if (!r.ok) { toast(r.data.error || "Not saved", true); input.checked = false; input.disabled = false; return; }
+        toast("Opted out: no more messages to this customer");
+        loadDetail();
+        loadList();
+      });
+    });
+    const o = d.opt_out;
+    const text = on
+      ? "Opted out " + optedBy(o ? o.source : "") + (o ? ", " + NDR.day(o.at) + " " + NDR.time(o.at) : "") + ". Nothing more is sent to this phone on this TMS key."
+      : d.can_opt_out ? "Off. Switch it on if the customer asked to stop, in any words or on a call: no more messages, and the TMS is told."
+        : d.is_eval ? "Judges' conversation: only the customer's own STOP opts out here." : "Not available for this conversation.";
+    return el("div", { class: "optout" + (on ? " on" : "") }, [
+      el("label", { class: "optout-row" }, [el("span", { class: "switch" }, [input, el("span")]),
+        el("b", { text: on ? "Opted out" : "Opt-out" })]),
+      el("p", { class: "hint", text: text }),
+      on ? el("p", { class: "hint", text: "One way only: the desk can't switch it back off." }) : null,
+    ]);
+  }
+
+  function optedBy(source) {
+    if (!source) return "";
+    if (source.startsWith("desk:")) return "by " + source.slice(5) + " (desk)";
+    if (source.startsWith("conversation:")) return "by the customer (STOP)";
+    if (source.startsWith("tms:")) return "(the TMS reported it)";
+    return "(" + source + ")";
+  }
+
   function summary(data) {
     const s = JSON.stringify(data);
     return s.length > 220 ? s.slice(0, 220) + "…" : s;
@@ -584,7 +626,7 @@
         let why = "Nothing to book from here.";
         if (["booked", "returned"].includes(d.state)) why = "Already written to the TMS: no second write for this shipment.";
         else if (d.state === "writing") why = "A write is in flight: waiting for the TMS.";
-        else if (d.phone_opted_out || d.state === "opted_out") why = "Opted out (STOP): no writes or messages.";
+        else if (d.phone_opted_out || d.state === "opted_out") why = "Opted out: no writes or messages.";
         else if (!d.actions.includes("claim") && (d.claimed_by || d.taken_over_by)) why = (d.taken_over_by || d.claimed_by) + " has this conversation.";
         wrap.appendChild(el("p", { class: "hint", text: why }));
       }
@@ -769,23 +811,29 @@
 
   // --- audit ----------------------------------------------------------------------------------
 
+  let auditOptOuts = false; // the "Opt-outs only" filter (27 Dec)
+
   function loadAudit() {
     call("/api/desk/audit?limit=200").then((r) => {
       if (!r.ok) { if (r.status !== 401) toast(r.data.error || "Could not load the audit", true); return; }
       const page = clear($("view-audit"));
       page.appendChild(el("div", { class: "page-head" }, [el("div", { class: "grow" }, [
-        el("h2", { text: "Audit" }), el("div", { class: "muted small", text: "What agents did: sign-ins, claims, takeovers, messages, bookings, brand changes and the night pause." })]),
+        el("h2", { text: "Audit" }), el("div", { class: "muted small", text: "What agents did (sign-ins, claims, takeovers, messages, bookings, brand changes, the night pause), and every opt-out, by the customer or the desk." })]),
+        el("label", { class: "audit-filter" }, [el("input", { type: "checkbox", checked: auditOptOuts,
+          onchange: (ev) => { auditOptOuts = ev.target.checked; loadAudit(); } }), " Opt-outs only"]),
         el("button", { type: "button", class: "ghost", text: "Refresh", onclick: loadAudit })]));
-      const rows = (r.data.events || []).map((e) => el("tr", {}, [
+      const events = (r.data.events || []).filter((e) => !auditOptOuts || e.type === "opted_out");
+      if (auditOptOuts && !events.length) page.appendChild(el("p", { class: "muted", text: "No opt-outs yet." }));
+      const rows = events.map((e) => el("tr", {}, [
         el("td", { class: "small", text: NDR.day(e.at) + " " + NDR.time(e.at) }),
-        el("td", { text: (e.actor || "").replace(/^agent:/, "") }),
-        el("td", {}, [chip(e.type.replace(/_/g, " "), "blue")]),
+        el("td", { text: (e.actor || "").startsWith("agent:") ? e.actor.slice(6) : e.type === "opted_out" ? "customer" : e.actor || "" }),
+        el("td", {}, [chip(e.type.replace(/_/g, " "), e.type === "opted_out" ? "red" : "blue")]),
         el("td", {}, [e.conversation_id ? el("a", { href: "#", class: "mono", text: e.conversation_id.slice(0, 8), onclick: (ev) => {
           ev.preventDefault(); tab = "all"; show("inbox"); open(e.conversation_id); } }) : null]),
         el("td", { class: "mono", text: summary(e.data || {}) }),
       ]));
       page.appendChild(el("div", { class: "panel" }, [el("table", { class: "table" }, [
-        el("tr", {}, ["When", "Agent", "What", "Conversation", "Details"].map((h) => el("th", { text: h }))),
+        el("tr", {}, ["When", "Who", "What", "Conversation", "Details"].map((h) => el("th", { text: h }))),
       ].concat(rows))]));
     });
   }

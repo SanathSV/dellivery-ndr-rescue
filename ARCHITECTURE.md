@@ -108,6 +108,7 @@ My first sketch, from 21 Dec before any code, is in [`docs/design-sketch.png`](d
 | Chose | Over | Why, and what it costs |
 |---|---|---|
 | Code decides, the model talks (tools + checks) | The model writing everything | Dates, amounts and "booked" must be exact and safe in 4+ languages. Cost: fixed messages read less naturally |
+| Voice notes come back as text the customer checks and sends | Sending the transcript straight to the bot | Masking works on text, and a mis-heard word should be fixed by the customer, not booked. Cost: one more tap. The audio itself can't be masked, so it goes to Sarvam as it is: a warning before every recording, no audio stored, 0-day retention on the Sarvam side |
 | A read-back and a yes before every write | Writing as soon as the model understood | A wrong booking costs a trip and a courier penalty. Cost: one more message |
 | One idempotency key per NDR and action | A new key per attempt | Retries can never double-book. Cost: the TMS replays the first booking for that key, so a change after a booking goes to the desk |
 | Postgres as the job queue | Redis or Celery | Durable and crash-safe (a job is saved as `sending` before each call), one less service. Cost: one worker per key |

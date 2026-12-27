@@ -239,7 +239,12 @@ async def detail(cid: str, request: Request, agent: str = Depends(agent_of)) -> 
                                .order_by(Event.at, Event.id).limit(600))).all()
         jobs = (await s.scalars(select(Job).where(Job.ndr_pk == ndr.id).order_by(Job.id))).all()
         cost = await s.scalar(select(func.coalesce(func.sum(Cost.amount_inr), 0)).where(Cost.conversation_id == cid))
-        opted = ndr.phone is not None and await s.get(OptOut, (ndr.tms_key_id, ndr.phone)) is not None
+        opt_row = await s.get(OptOut, (ndr.tms_key_id, ndr.phone)) if ndr.phone is not None else None
+        opted = opt_row is not None
+        # An opt-out is per phone: in the sandbox every NDR has the same phone, so say how far it reaches.
+        same_phone = 0 if ndr.phone is None else await s.scalar(
+            select(func.count()).select_from(Ndr).where(Ndr.tms_key_id == ndr.tms_key_id, Ndr.phone == ndr.phone,
+                                                        Ndr.id != ndr.id))
     rules = None if conv.is_eval or svc.brands is None else await svc.brands.rules(ndr.brand)
     prepaid = rules is None or rules.prepaid_allowed
     return {
@@ -248,6 +253,11 @@ async def detail(cid: str, request: Request, agent: str = Depends(agent_of)) -> 
         "staged_action": conv.staged_action,  # the desk may see the staged address (OPS-03)
         "booking": _public_booking(conv.booking),
         "phone_opted_out": opted,
+        # Who opted the phone out and when (27 Dec): "conversation:<id>" (STOP or the bot's opt-out),
+        # "desk:<agent>", "tms:opted_out" (the TMS refused a write: they opted out elsewhere).
+        "opt_out": {"source": opt_row.source, "at": _iso(opt_row.at)} if opt_row is not None else None,
+        "can_opt_out": not opted and conv.state != "opted_out" and not conv.is_eval and ndr.phone is not None,
+        "other_ndrs_same_phone": int(same_phone or 0),
         "cost_inr": float(cost or 0),
         "ndr": {"ndr_id": ndr.ndr_id, "awb": ndr.awb, "brand": ndr.brand, "reason_code": ndr.reason_code,
                 "courier_remark": ndr.courier_remark, "attempt_no": ndr.attempt_no,
@@ -320,7 +330,7 @@ class AddressIn(BaseModel):
 
 
 class ActionIn(BaseModel):
-    action: Literal["reattempt", "address", "prepaid", "rto", "retry", "close"]
+    action: Literal["reattempt", "address", "prepaid", "rto", "retry", "close", "opt_out"]
     date: Day | None = None
     slot: Literal["morning", "afternoon", "evening"] | None = None
     address: AddressIn | None = None
@@ -364,6 +374,9 @@ async def action(cid: str, body: ActionIn, request: Request, agent: str = Depend
             sent = await engine.desk_retry(cid, agent)
         elif body.action == "close":
             await engine.desk_close(cid, agent)
+            sent = []
+        elif body.action == "opt_out":  # any agent, whoever holds it (27 Dec); one way only
+            await engine.desk_opt_out(cid, agent)
             sent = []
         else:
             sent = await engine.desk_book(cid, agent, body.action, day=body.date, slot=body.slot,
@@ -495,7 +508,9 @@ async def update_quiet_hours(body: QuietHoursIn, request: Request, agent: str = 
 async def audit(request: Request, agent: str = Depends(agent_of), limit: int = Query(default=100, ge=1, le=500)) -> Any:
     svc = services(request)
     async with svc.sessionmaker() as s:
-        rows = (await s.scalars(select(Event).where(Event.actor.like("agent:%")).order_by(Event.id.desc())
+        # What agents did, and every opt-out whoever made it (27 Dec): the record of who must not be messaged.
+        rows = (await s.scalars(select(Event).where(or_(Event.actor.like("agent:%"), Event.type == "opted_out"))
+                                .order_by(Event.id.desc())
                                 .limit(limit))).all()
     return {"events": [{"id": e.id, "at": _iso(e.at), "actor": e.actor, "type": e.type, "data": e.data,
                         "conversation_id": e.conversation_id} for e in rows]}

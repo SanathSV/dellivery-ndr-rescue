@@ -25,7 +25,7 @@ Inside `psql`: `\dt` lists the tables, `\d conversations` shows a table's column
 | `events` | thing that happened (the timeline) | `type`, `actor`, `data` (ids and codes, never customer text) |
 | `jobs` | TMS write (and its check) | `action` (reattempt, address, payment-mode, rto, opt-out), `status` (queued, sending, verifying, done, failed, cancelled), `idempotency_key`, `depends_on`, `last_error`, `result` |
 | `ndrs` | failed delivery read from a TMS | `ndr_id`, `awb`, `reason_code`, `brand`, `city`, `preferred_language`, `new_arrival`, `last_seen_open_at` (the feed reader) |
-| `opt_outs` | phone that said STOP, per TMS key | `tms_key_id`, `phone`, `source`, `at` |
+| `opt_outs` | phone that opted out, per TMS key | `tms_key_id`, `phone`, `source` (`conversation:<id>` STOP or the bot, `desk:<agent>`, `tms:opted_out`), `at` |
 | `costs` | model turn | `tokens_in`, `tokens_out`, `amount_inr` |
 | `tms_keys` | TMS key we have seen | `id`, `kind` (own, eval, fake), `label`. Never select `secret` |
 | `brands` | brand with its own rules (desk → Brands) | `name`, `high_value_threshold`, `high_value_check`, `prepaid_allowed`, `updated_by` |
@@ -89,7 +89,7 @@ SELECT at, actor, type, data FROM events WHERE conversation_id = 'c_…' ORDER B
 SELECT e.at, e.type, e.data FROM events e JOIN ndrs n ON n.id = e.ndr_pk WHERE n.awb = 'DLV…' ORDER BY e.id;
 ```
 
-Useful `type`s: `staged`, `write_requested`, `job_queued`, `tms_request`, `tms_response`, `tms_retry_scheduled`, `job_cancelled`, `write_settled`, `pincode_checked`, `desk_item_created`, `opted_out`, `agent_turn` (rounds, guards, tools, tokens, ₹). Phase 3: `reminder_sent`, `reminder_deferred` (quiet hours), `read_back_restaged` (its slot had passed), `silence_escalated`, `resumed_after_handoff`, `feed_read_done`, `pacer_paused`, `pacer_resumed`.
+Useful `type`s: `staged`, `write_requested`, `job_queued`, `tms_request`, `tms_response`, `tms_retry_scheduled`, `job_cancelled`, `write_settled`, `pincode_checked`, `desk_item_created`, `opted_out` (`by`: `stop`, `opt_out_tool` or `desk`), `agent_turn` (rounds, guards, tools, tokens, ₹). Phase 3: `reminder_sent`, `reminder_deferred` (quiet hours), `read_back_restaged` (its slot had passed), `silence_escalated`, `resumed_after_handoff`, `feed_read_done`, `pacer_paused`, `pacer_resumed`.
 
 **Jobs (TMS writes)**
 

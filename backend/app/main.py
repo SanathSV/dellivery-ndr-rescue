@@ -34,6 +34,7 @@ from app.config import Settings, get_settings
 from app.db import make_engine, make_sessionmaker
 from app.desk.brands import BrandBook
 from app.desk.quiet_hours import QuietHoursSwitch
+from app.speech import SarvamSpeech
 from app.engine.engine import Engine, EngineConfig
 from app.engine.escalation import make_escalation
 from app.engine.timers import SilenceTimers
@@ -95,7 +96,12 @@ def create_app(settings: Settings | None = None, *, agent: Agent | None = None,
         if engine is not None:
             engine.on_change = webstate.hub.changed  # the live pages (CH-01)
             engine.quiet_hours = night.current
-        svc = Services(sm, registry, queue, engine, pincodes=pincodes, brands=brands, quiet_hours=night)
+        svc = Services(sm, registry, queue, engine, pincodes=pincodes, brands=brands, quiet_hours=night,
+                       voice_note_max_bytes=settings.voice_note_max_bytes)
+        key = settings.sarvam_api_key.get_secret_value().strip() if settings.sarvam_api_key else ""
+        if settings.voice_notes_enabled and settings.chat_enabled and key:
+            svc.speech = SarvamSpeech(settings.sarvam_base_url, key, model=settings.stt_model, mode=settings.stt_mode,
+                                      timeout_s=settings.stt_timeout_s)
         app.state.services = svc
         timers = feed = pacer = None
         try:
@@ -144,6 +150,8 @@ def create_app(settings: Settings | None = None, *, agent: Agent | None = None,
             if engine is not None:
                 await engine.stop()
             await queue.stop()
+            if svc.speech is not None:
+                await svc.speech.aclose()
             await registry.aclose()
             await db.dispose()
 
