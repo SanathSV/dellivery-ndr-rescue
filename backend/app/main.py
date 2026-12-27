@@ -34,6 +34,7 @@ from app.config import Settings, get_settings
 from app.db import make_engine, make_sessionmaker
 from app.desk.brands import BrandBook
 from app.desk.quiet_hours import QuietHoursSwitch
+from app.desk.voice_notes import VoiceNotesSwitch
 from app.speech import SarvamSpeech
 from app.engine.engine import Engine, EngineConfig
 from app.engine.escalation import make_escalation
@@ -97,7 +98,7 @@ def create_app(settings: Settings | None = None, *, agent: Agent | None = None,
             engine.on_change = webstate.hub.changed  # the live pages (CH-01)
             engine.quiet_hours = night.current
         svc = Services(sm, registry, queue, engine, pincodes=pincodes, brands=brands, quiet_hours=night,
-                       voice_note_max_bytes=settings.voice_note_max_bytes)
+                       voice_notes=VoiceNotesSwitch(sm), voice_note_max_bytes=settings.voice_note_max_bytes)
         key = settings.sarvam_api_key.get_secret_value().strip() if settings.sarvam_api_key else ""
         if settings.voice_notes_enabled and settings.chat_enabled and key:
             svc.speech = SarvamSpeech(settings.sarvam_base_url, key, model=settings.stt_model, mode=settings.stt_mode,
@@ -107,6 +108,7 @@ def create_app(settings: Settings | None = None, *, agent: Agent | None = None,
         try:
             await registry.load()
             await night.load()  # a pause saved from the desk wins over .env
+            await svc.voice_notes.load()  # voice notes switched off from the desk stay off
             if settings.tms_api_key and settings.tms_api_key.get_secret_value().strip():
                 svc.own_key_id = await registry.register(settings.tms_api_key.get_secret_value().strip(), "own",
                                                          label="own")

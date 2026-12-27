@@ -226,6 +226,8 @@ label.check.inline { margin: 0; }
 .night.now i { box-shadow: inset 4px -2px 0 0 #ffd66b; }
 .night.off { border-style: dashed; color: var(--muted); }
 .night.off i { box-shadow: inset 4px -2px 0 0 #c5ced8; }
+.voicebtn svg { width: 14px; height: 14px; fill: currentColor; flex: none; }
+.voicebtn.on { background: #e8f5ec; border-color: #b9dfc6; color: #1f5f36; }
 .night-toggle { display: flex; align-items: center; gap: 10px; margin: 14px 0 4px; cursor: pointer; }
 .night-toggle b { font-size: 13.5px; color: var(--ink); }
 .night-times { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }

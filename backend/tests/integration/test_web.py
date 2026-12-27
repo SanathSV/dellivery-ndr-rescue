@@ -370,6 +370,11 @@ def test_a_voice_note_comes_back_as_text_for_the_customer_to_check(db_url):
         assert start["voice_notes"] is False
         audio = b"\x1aE\xdf\xa3" + b"\x00" * 4000
         assert c.post("/api/chat/voice", headers={**s, "Content-Type": "audio/webm"}, content=audio).status_code == 404
+        h = login(c, "Sanath")
+        v = c.get("/api/desk/settings", headers=h).json()["voice_notes"]
+        assert (v["available"], v["enabled"], v["on"]) == (False, True, False)  # not set up on this server
+        r = c.put("/api/desk/settings/voice-notes", headers=h, json={"enabled": False})
+        assert r.status_code == 409 and "not set up" in r.json()["error"]
         fake = FakeSpeech()
         c.app.state.services.speech = fake
         assert c.get("/api/chat/messages", headers=s).json()["voice_notes"] is True  # the page shows the mic
@@ -383,6 +388,23 @@ def test_a_voice_note_comes_back_as_text_for_the_customer_to_check(db_url):
         assert c.post("/api/chat/voice", headers={**s, "Content-Type": "audio/webm"}, content=b"x" * 100).status_code == 422
         c.app.state.services.voice_note_max_bytes = 3000
         assert c.post("/api/chat/voice", headers={**s, "Content-Type": "audio/webm"}, content=audio).status_code == 413
+        # the desk switches them off: the mic goes, the route refuses, nothing reaches Sarvam; saved and audited
+        assert c.put("/api/desk/settings/voice-notes", headers=h, json={"enabled": "no"}).status_code == 422
+        r = c.put("/api/desk/settings/voice-notes", headers=h, json={"enabled": False}).json()
+        assert r["changed"] and (r["voice_notes"]["on"], r["voice_notes"]["updated_by"]) == (False, "Sanath")
+        assert c.get("/api/chat/messages", headers=s).json()["voice_notes"] is False
+        calls = len(fake.calls)
+        assert c.post("/api/chat/voice", headers={**s, "Content-Type": "audio/webm"}, content=audio).status_code == 404
+        assert len(fake.calls) == calls
+        assert c.put("/api/desk/settings/voice-notes", headers=h, json={"enabled": False}).json()["changed"] is False
+        audit = [e for e in c.get("/api/desk/audit", headers=h).json()["events"] if e["type"] == "voice_notes_changed"]
+        assert [(e["actor"], e["data"]) for e in audit] == [("agent:Sanath", {"old": True, "new": False})]
+    with client(db_url, t, FakeLlm()) as c:  # a restart keeps the desk's choice
+        c.app.state.services.speech = FakeSpeech()
+        assert c.get("/api/desk/settings", headers=login(c)).json()["voice_notes"]["enabled"] is False
+        start = chat_start(c)
+        assert c.get("/api/chat/messages", headers={"Authorization": f"Bearer {start['session']}"}).json()["voice_notes"] is False
+        c.put("/api/desk/settings/voice-notes", headers=login(c), json={"enabled": True})
     with client(db_url, t, FakeLlm()) as c:
         start = chat_start(c)
         s = {"Authorization": f"Bearer {start['session']}", "Content-Type": "audio/webm"}

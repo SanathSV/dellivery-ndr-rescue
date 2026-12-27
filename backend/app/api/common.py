@@ -49,6 +49,11 @@ class Services:
     brands: Any = None  # app.desk.brands.BrandBook (Phase 4)
     quiet_hours: Any = None  # app.desk.quiet_hours.QuietHoursSwitch: the night pause the desk can change
     speech: Any = None  # app.speech.SarvamSpeech, when VOICE_NOTES_ENABLED (27 Dec)
+    voice_notes: Any = None  # app.desk.voice_notes.VoiceNotesSwitch: the desk's on/off (27 Dec)
+
+    def voice_notes_on(self) -> bool:
+        """The server allows voice notes and the desk has them on."""
+        return self.speech is not None and (self.voice_notes is None or self.voice_notes.enabled)
     voice_note_max_bytes: int = 1_500_000
 
 

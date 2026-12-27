@@ -10,9 +10,9 @@
           stop: "You won't get any more messages from us.", done: "online", reconnecting: "connecting…",
           voiceTitle: "Before you record",
           voiceBody: "Your voice note goes to our speech-to-text service (Sarvam) to be turned into text. Please don't say anything private: no phone numbers, OTPs, or bank or card details. Type your address instead of saying it.",
-          voiceNote: "You'll see the text first and can change it before you send.",
-          voiceOk: "Record", voiceCancel: "Cancel", recCancel: "Cancel", recStop: "Done",
-          transcribing: "Turning your voice into text…", checkText: "Check the text, then send it.",
+          voiceNote: "It's sent as soon as you tap Send. We use Sarvam because running speech-to-text ourselves would need a lot of computing power.",
+          voiceOk: "Record", voiceCancel: "Cancel", recCancel: "Cancel", recStop: "Send",
+          transcribing: "Listening to your voice note…",
           micDenied: "We couldn't use your microphone. You can type your message instead.",
           tooShort: "That was too short. Please try again.", voiceFailed: "Voice notes aren't working right now. Please type your message." },
     hinglish: { placeholder: "Message likhiye", typing: "likh rahe hain…", online: "online", team: "{name}, hamari team se",
@@ -20,9 +20,9 @@
           stop: "Aapko ab hamare messages nahi aayenge.", done: "online", reconnecting: "connect ho raha hai…",
           voiceTitle: "Record karne se pehle",
           voiceBody: "Aapka voice note text mein badalne ke liye hamari speech-to-text service (Sarvam) ko jaata hai. Kuch bhi private na bolein: phone number, OTP, bank ya card details nahi. Address bolne ki jagah type karein.",
-          voiceNote: "Bhejne se pehle aap text dekh sakte hain aur badal sakte hain.",
-          voiceOk: "Record karein", voiceCancel: "Rehne dein", recCancel: "Rehne dein", recStop: "Ho gaya",
-          transcribing: "Aawaaz se text bana rahe hain…", checkText: "Text check karke bhejiye.",
+          voiceNote: "Send dabate hi yeh chala jayega. Hum Sarvam use karte hain, kyunki khud speech-to-text chalane mein bahut computing lagti hai.",
+          voiceOk: "Record karein", voiceCancel: "Rehne dein", recCancel: "Rehne dein", recStop: "Bhejein",
+          transcribing: "Aapka voice note sun rahe hain…",
           micDenied: "Microphone nahi chal paaya. Aap message type kar sakte hain.",
           tooShort: "Recording bahut chhoti thi. Phir se try karein.", voiceFailed: "Voice note abhi nahi chal raha. Kripya message type karein." },
     hi: { placeholder: "संदेश लिखें", typing: "लिख रहे हैं…", online: "ऑनलाइन", team: "{name}, हमारी टीम से",
@@ -30,9 +30,9 @@
           stop: "अब आपको हमारे संदेश नहीं आएँगे।", done: "ऑनलाइन", reconnecting: "जुड़ रहा है…",
           voiceTitle: "रिकॉर्ड करने से पहले",
           voiceBody: "आपका वॉइस नोट टेक्स्ट में बदलने के लिए हमारी स्पीच-टू-टेक्स्ट सेवा (Sarvam) को जाता है। कुछ भी निजी न बोलें: फ़ोन नंबर, OTP, बैंक या कार्ड की जानकारी नहीं। पता बोलने के बजाय टाइप करें।",
-          voiceNote: "भेजने से पहले आप टेक्स्ट देख सकते हैं और बदल सकते हैं।",
-          voiceOk: "रिकॉर्ड करें", voiceCancel: "रहने दें", recCancel: "रहने दें", recStop: "हो गया",
-          transcribing: "आवाज़ से टेक्स्ट बना रहे हैं…", checkText: "टेक्स्ट जाँचकर भेजें।",
+          voiceNote: "भेजें दबाते ही यह चला जाएगा। हम Sarvam इस्तेमाल करते हैं, क्योंकि खुद स्पीच-टू-टेक्स्ट चलाने में बहुत कंप्यूटिंग लगती है।",
+          voiceOk: "रिकॉर्ड करें", voiceCancel: "रहने दें", recCancel: "रहने दें", recStop: "भेजें",
+          transcribing: "आपका वॉइस नोट सुन रहे हैं…",
           micDenied: "माइक्रोफ़ोन नहीं चल पाया। आप संदेश टाइप कर सकते हैं।",
           tooShort: "रिकॉर्डिंग बहुत छोटी थी। फिर से कोशिश करें।", voiceFailed: "वॉइस नोट अभी काम नहीं कर रहा। कृपया संदेश टाइप करें।" },
     ta: { placeholder: "செய்தியை எழுதுங்கள்", typing: "எழுதுகிறார்…", online: "ஆன்லைன்", team: "{name}, எங்கள் குழுவிலிருந்து",
@@ -360,12 +360,13 @@
     }, function () { return { ok: false, status: 0, data: {} }; }).then(function (r2) {
       $("mic").disabled = false;
       if (r2.status === 401) { leave("Your chat session has ended. Please open the chat again."); return; }
+      if (r2.status === 404) { view.voice = false; micButton(); hint(ui("voiceFailed"), true); return; } // switched off from the desk
       if (!r2.ok || !r2.data.text) { hint(r2.data.error || ui("voiceFailed"), true); return; }
-      var t = $("text");
-      t.value = (t.value.trim() ? t.value.trim() + " " : "") + r2.data.text;
-      grow();
-      t.focus();
-      hint(ui("checkText"));
+      // Straight to the bot as the customer's message (27 Dec): the same path as typed text, so STOP,
+      // masking and the read-back with a yes before any TMS write all apply. A mis-heard day is caught there.
+      hint("");
+      if (sending) { var t = $("text"); t.value = r2.data.text; grow(); return; } // a message is still going: theirs to send
+      send(r2.data.text);
     });
   }
 

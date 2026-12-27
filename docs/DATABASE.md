@@ -29,7 +29,7 @@ Inside `psql`: `\dt` lists the tables, `\d conversations` shows a table's column
 | `costs` | model turn | `tokens_in`, `tokens_out`, `amount_inr` |
 | `tms_keys` | TMS key we have seen | `id`, `kind` (own, eval, fake), `label`. Never select `secret` |
 | `brands` | brand with its own rules (desk → Brands) | `name`, `high_value_threshold`, `high_value_check`, `prepaid_allowed`, `updated_by` |
-| `settings` | setting the desk can change | `key` (today only `quiet_hours`), `value` JSON (`enabled`, `start`, `end`), `updated_by`. Delete the row to go back to `QUIET_HOURS` in `.env` (then restart the app) |
+| `settings` | setting the desk can change | `key` `quiet_hours` (`value`: `enabled`, `start`, `end`) or `voice_notes` (`value`: `enabled`), `updated_by`. Delete a row to go back to the default (`QUIET_HOURS` in `.env`; voice notes on), then restart the app |
 
 **Conversations**
 
@@ -89,7 +89,7 @@ SELECT at, actor, type, data FROM events WHERE conversation_id = 'c_…' ORDER B
 SELECT e.at, e.type, e.data FROM events e JOIN ndrs n ON n.id = e.ndr_pk WHERE n.awb = 'DLV…' ORDER BY e.id;
 ```
 
-Useful `type`s: `staged`, `write_requested`, `job_queued`, `tms_request`, `tms_response`, `tms_retry_scheduled`, `job_cancelled`, `write_settled`, `pincode_checked`, `desk_item_created`, `opted_out` (`by`: `stop`, `opt_out_tool` or `desk`), `agent_turn` (rounds, guards, tools, tokens, ₹). Phase 3: `reminder_sent`, `reminder_deferred` (quiet hours), `read_back_restaged` (its slot had passed), `silence_escalated`, `resumed_after_handoff`, `feed_read_done`, `pacer_paused`, `pacer_resumed`.
+Useful `type`s: `staged`, `write_requested`, `job_queued`, `tms_request`, `tms_response`, `tms_retry_scheduled`, `job_cancelled`, `write_settled`, `pincode_checked`, `desk_item_created`, `opted_out` (`by`: `stop`, `opt_out_tool` or `desk`), `voice_notes_changed`, `voice_note_transcribed` / `voice_note_failed` (size and language only, never the words), `agent_turn` (rounds, guards, tools, tokens, ₹). Phase 3: `reminder_sent`, `reminder_deferred` (quiet hours), `read_back_restaged` (its slot had passed), `silence_escalated`, `resumed_after_handoff`, `feed_read_done`, `pacer_paused`, `pacer_resumed`.
 
 **Jobs (TMS writes)**
 

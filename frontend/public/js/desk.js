@@ -818,7 +818,7 @@
       if (!r.ok) { if (r.status !== 401) toast(r.data.error || "Could not load the audit", true); return; }
       const page = clear($("view-audit"));
       page.appendChild(el("div", { class: "page-head" }, [el("div", { class: "grow" }, [
-        el("h2", { text: "Audit" }), el("div", { class: "muted small", text: "What agents did (sign-ins, claims, takeovers, messages, bookings, brand changes, the night pause), and every opt-out, by the customer or the desk." })]),
+        el("h2", { text: "Audit" }), el("div", { class: "muted small", text: "What agents did (sign-ins, claims, takeovers, messages, bookings, brand changes, the night pause, voice notes on or off), and every opt-out, by the customer or the desk." })]),
         el("label", { class: "audit-filter" }, [el("input", { type: "checkbox", checked: auditOptOuts,
           onchange: (ev) => { auditOptOuts = ev.target.checked; loadAudit(); } }), " Opt-outs only"]),
         el("button", { type: "button", class: "ghost", text: "Refresh", onclick: loadAudit })]));
@@ -856,6 +856,8 @@
       if (!r.ok) return;
       night = r.data.quiet_hours;
       renderNight();
+      voiceSet = r.data.voice_notes || null;
+      renderVoice();
     });
   }
 
@@ -871,6 +873,35 @@
         : "No openers or reminders from " + night.start + " to " + night.end + " IST. Click to change.";
   }
   setInterval(renderNight, 60000); // the pause starts and ends on the clock, not on a server push
+
+  // Voice notes in the customer chat on or off (27 Dec). Shown only where the server allows them
+  // (VOICE_NOTES_ENABLED and a Sarvam key): the audio goes to Sarvam unmasked.
+  let voiceSet = null;
+  function renderVoice() {
+    const b = $("voice-btn");
+    if (!voiceSet || !voiceSet.available) { b.hidden = true; return; }
+    b.hidden = false;
+    b.className = "night voicebtn" + (voiceSet.on ? " on" : " off");
+    $("voice-label").textContent = voiceSet.on ? "Voice notes on" : "Voice notes off";
+    b.title = (voiceSet.on ? "Customers can send voice notes (Sarvam speech-to-text). Click to switch off."
+      : "The chat's mic is hidden. Click to switch voice notes on.") +
+      (voiceSet.updated_by ? " Last changed by " + voiceSet.updated_by + "." : "");
+  }
+  $("voice-btn").addEventListener("click", () => {
+    if (!voiceSet) return;
+    const on = !voiceSet.on;
+    const ask = on ? "Switch voice notes on?\n\nCustomers get a mic in the chat. Their audio goes to Sarvam to be turned into text (a warning shows before every recording)."
+      : "Switch voice notes off?\n\nThe mic disappears from every customer chat. Typed messages work as before.";
+    if (!window.confirm(ask)) return;
+    $("voice-btn").disabled = true;
+    call("/api/desk/settings/voice-notes", { method: "PUT", body: { enabled: on } }).then((r) => {
+      $("voice-btn").disabled = false;
+      if (!r.ok) { toast(r.data.error || "Not saved", true); return; }
+      voiceSet = r.data.voice_notes;
+      renderVoice();
+      toast(on ? "Voice notes on" : "Voice notes off: the mic is hidden in every chat");
+    });
+  });
 
   const nightDlg = $("night-dialog");
   function nightToggle() {

@@ -13,6 +13,7 @@ DESK_PASSWORD. Every route but login needs `Authorization: Bearer <agent token>`
     POST /api/desk/test-ndr {reason_code, language, customer_name, send_opener}   (DEMO_NDR_ENABLED)
     GET  /api/desk/brands · PUT /api/desk/brands/{brand}  two rules per brand (D15)
     GET  /api/desk/settings · PUT /api/desk/settings/quiet-hours {enabled?, start?, end?}   the night pause
+    PUT  /api/desk/settings/voice-notes {enabled}   voice notes in the customer chat on or off (27 Dec)
     GET  /api/desk/audit                                   what agents did
     WS   /ws/desk  first frame {"type": "auth", "token"}; then {"type": "changed", "conversation_id", "kind"}
 
@@ -474,6 +475,10 @@ async def update_brand(brand: str, body: BrandIn, request: Request, agent: str =
     return out
 
 
+class VoiceNotesIn(BaseModel):
+    enabled: StrictBool
+
+
 class QuietHoursIn(BaseModel):
     enabled: StrictBool | None = None
     start: str | None = Field(default=None, max_length=5)  # "21:00", IST
@@ -485,7 +490,26 @@ async def desk_settings(request: Request, agent: str = Depends(agent_of)) -> Any
     svc = services(request)
     if svc.quiet_hours is None:
         return error(503, "settings are not available")
-    return {"quiet_hours": svc.quiet_hours.state(_now(svc))}
+    return {"quiet_hours": svc.quiet_hours.state(_now(svc)), "voice_notes": _voice_state(svc)}
+
+
+def _voice_state(svc: Services) -> dict[str, Any] | None:
+    return svc.voice_notes.state(svc.speech is not None) if svc.voice_notes is not None else None
+
+
+@router.put("/settings/voice-notes")
+async def update_voice_notes(body: VoiceNotesIn, request: Request, agent: str = Depends(agent_of)) -> Any:
+    """Voice notes on or off for every customer chat, at once and with no restart. Saved, audited. Only where
+    the server allows them (VOICE_NOTES_ENABLED and a Sarvam key): the audio goes to Sarvam unmasked."""
+    svc = services(request)
+    if svc.voice_notes is None:
+        return error(503, "settings are not available")
+    if svc.speech is None:
+        return error(409, "voice notes are not set up on this server (VOICE_NOTES_ENABLED and SARVAM_API_KEY)")
+    changed = await svc.voice_notes.update(agent, _now(svc), body.enabled)
+    if changed:
+        web(request).hub.publish(DESK_TOPIC, {"type": "settings_changed"})
+    return {"voice_notes": _voice_state(svc), "changed": changed}
 
 
 @router.put("/settings/quiet-hours")

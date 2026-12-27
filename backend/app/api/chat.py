@@ -3,7 +3,8 @@
     POST /api/chat/start {awb, phone_last4}   → {session, conversation_id, state, agent, messages, quick_replies}
     GET  /api/chat/messages?after=<id>        everything after the page's last message id
     POST /api/chat/messages {text, after}     one customer message, answered after the turn is acted on
-    POST /api/chat/voice  (body: the audio)   a voice note → {text}, for the customer to check and send (27 Dec)
+    POST /api/chat/voice  (body: the audio)   a voice note → {text}; the page sends it as the customer's message
+                                              (27 Dec; off when the desk switches voice notes off)
     WS   /ws/chat  first frame {"type": "auth", "session", "after"}; then the server pushes new messages
 
 The session is a signed token for ONE conversation (Authorization: Bearer). The customer proves who
@@ -94,7 +95,7 @@ async def snapshot(svc: Services, cid: str, after: int = 0) -> dict[str, Any] | 
     return {
         "conversation_id": cid, "brand": brand, "language": conv.language,
         "state": "team" if conv.taken_over_by else CUSTOMER_STATE.get(conv.state, "open"),
-        "agent": agent, "quick_replies": quick, "voice_notes": svc.speech is not None,
+        "agent": agent, "quick_replies": quick, "voice_notes": svc.voice_notes_on(),
         "messages": [{"id": m.id, "from": m.sender, "author": (m.author or "").split(" ")[0] or None,
                       "text": m.text, "at": m.created_at.isoformat()} for m in rows],
     }
@@ -160,10 +161,10 @@ async def send(body: ChatIn, request: Request, authorization: str | None = Heade
 @router.post("/voice")
 async def voice(request: Request, authorization: str | None = Header(default=None),
                 content_type: str | None = Header(default=None)) -> Any:
-    """A voice note (the request body is the audio) → its text. Nothing is added to the conversation: the
-    page puts the text in the message box, the customer checks it and sends it as a normal message."""
+    """A voice note (the request body is the audio) → its text. Nothing is added to the conversation here:
+    the page sends the text as the customer's message, through the same path as typed text."""
     svc = services(request)
-    if svc.speech is None:
+    if not svc.voice_notes_on():
         return error(404, "voice notes are off")
     cid = _session(request, authorization)
     if cid is None:
