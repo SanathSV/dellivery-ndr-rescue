@@ -98,9 +98,10 @@ def create_app(settings: Settings | None = None, *, agent: Agent | None = None,
             engine.on_change = webstate.hub.changed  # the live pages (CH-01)
             engine.quiet_hours = night.current
         svc = Services(sm, registry, queue, engine, pincodes=pincodes, brands=brands, quiet_hours=night,
-                       voice_notes=VoiceNotesSwitch(sm), voice_note_max_bytes=settings.voice_note_max_bytes)
+                       voice_notes=VoiceNotesSwitch(sm, settings.voice_notes_enabled),
+                       voice_note_max_bytes=settings.voice_note_max_bytes)
         key = settings.sarvam_api_key.get_secret_value().strip() if settings.sarvam_api_key else ""
-        if settings.voice_notes_enabled and settings.chat_enabled and key:
+        if settings.chat_enabled and key:  # ready; the desk switch (VOICE_NOTES_ENABLED to start) turns it on
             svc.speech = SarvamSpeech(settings.sarvam_base_url, key, model=settings.stt_model, mode=settings.stt_mode,
                                       timeout_s=settings.stt_timeout_s)
         app.state.services = svc

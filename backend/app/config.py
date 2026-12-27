@@ -105,9 +105,10 @@ class Settings(BaseSettings):
     chat_lockout_s: float = 900.0  # 15 min
     login_max_misses: int = 10  # wrong desk passwords per client address before a lockout
     demo_ndr_enabled: bool = False  # the console's "+ Test NDR" button (POST /v1/sandbox/ndr on our key, D11)
-    # Voice notes in the web chat (27 Dec): Sarvam speech-to-text (SARVAM_API_KEY). The customer reads the
-    # text and sends it as a normal message. Off by default: the audio reaches Sarvam unmasked, so set the
-    # Sarvam workspace to keep no data (0-day retention) and get the client's OK before switching it on.
+    # Voice notes in the web chat (27 Dec): Sarvam speech-to-text (SARVAM_API_KEY); the text goes to the bot
+    # as the customer's message. This is only the starting value: the desk's switch turns them on or off and
+    # wins. Off by default: the audio reaches Sarvam unmasked, so set the Sarvam workspace to keep no data
+    # (0-day retention) and get the client's OK before switching it on.
     voice_notes_enabled: bool = False
     stt_model: str = "saaras:v4"
     stt_mode: str = "transcribe"  # native script; "translit" = Latin script, "codemix" = mixed

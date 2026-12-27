@@ -29,7 +29,7 @@ Inside `psql`: `\dt` lists the tables, `\d conversations` shows a table's column
 | `costs` | model turn | `tokens_in`, `tokens_out`, `amount_inr` |
 | `tms_keys` | TMS key we have seen | `id`, `kind` (own, eval, fake), `label`. Never select `secret` |
 | `brands` | brand with its own rules (desk → Brands) | `name`, `high_value_threshold`, `high_value_check`, `prepaid_allowed`, `updated_by` |
-| `settings` | setting the desk can change | `key` `quiet_hours` (`value`: `enabled`, `start`, `end`) or `voice_notes` (`value`: `enabled`), `updated_by`. Delete a row to go back to the default (`QUIET_HOURS` in `.env`; voice notes on), then restart the app |
+| `settings` | setting the desk can change | `key` `quiet_hours` (`value`: `enabled`, `start`, `end`) or `voice_notes` (`value`: `enabled`), `updated_by`. Delete a row to go back to `.env` (`QUIET_HOURS`, `VOICE_NOTES_ENABLED`), then restart the app |
 
 **Conversations**
 

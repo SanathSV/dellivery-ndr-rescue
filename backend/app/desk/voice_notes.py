@@ -1,10 +1,10 @@
 """Voice notes on or off, from the desk (27 Dec).
 
-Two levels. The server decides whether voice notes can exist at all: VOICE_NOTES_ENABLED, the chat on and
-a Sarvam key (`main`), because the audio goes to Sarvam unmasked and that needs the client's OK and 0-day
-retention. The desk then switches them on or off at any time, with no restart: on by default once the
-server allows them. The desk's choice is saved in the `settings` table (key "voice_notes"), so it holds
-across restarts and deploys. Every change is an event `voice_notes_changed` by `agent:<name>` (the audit).
+The desk switches them on or off at any time, with no restart, wherever the chat is on and a Sarvam key is
+set (`main`). VOICE_NOTES_ENABLED in .env is only the starting value (off by default: the audio goes to
+Sarvam unmasked, so set the Sarvam workspace to 0-day retention before switching it on). The desk's choice
+is saved in the `settings` table (key "voice_notes") and wins over .env, across restarts and deploys.
+Every change is an event `voice_notes_changed` by `agent:<name>` (the audit).
 
 Off: the chat page hides its mic at its next refresh, and `POST /api/chat/voice` answers 404 at once.
 """
@@ -26,9 +26,10 @@ KEY = "voice_notes"
 
 
 class VoiceNotesSwitch:
-    def __init__(self, sessionmaker: async_sessionmaker[AsyncSession]):
+    def __init__(self, sessionmaker: async_sessionmaker[AsyncSession], default: bool = False):
         self._sm = sessionmaker
-        self.enabled = True  # the desk's choice; it only matters where the server allows voice notes
+        self.default = default  # VOICE_NOTES_ENABLED, until the desk changes it
+        self.enabled = default
         self.updated_by: str | None = None
         self.updated_at: datetime | None = None
 
@@ -40,12 +41,13 @@ class VoiceNotesSwitch:
             return
         value = (row.value or {}).get("enabled") if isinstance(row.value, dict) else None
         if not isinstance(value, bool):
-            log.warning("the saved voice_notes setting is not valid; voice notes stay on")
+            log.warning("the saved voice_notes setting is not valid; using VOICE_NOTES_ENABLED from .env")
             return
         self.enabled, self.updated_by, self.updated_at = value, row.updated_by, row.updated_at
 
     def state(self, available: bool) -> dict[str, Any]:
         return {"available": available, "enabled": self.enabled, "on": available and self.enabled,
+                "default": self.default,
                 "updated_by": self.updated_by,
                 "updated_at": self.updated_at.isoformat() if self.updated_at else None}
 

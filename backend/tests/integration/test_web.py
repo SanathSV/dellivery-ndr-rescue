@@ -380,7 +380,8 @@ class FakeSpeech:
 
 def test_a_voice_note_comes_back_as_text_for_the_customer_to_check(db_url):
     t = Tenants()
-    with client(db_url, t, FakeLlm()) as c:
+    no_key = {"sarvam_api_key": None}  # whatever a local .env holds: the fake speech below stands in
+    with client(db_url, t, FakeLlm(), **no_key) as c:
         start = chat_start(c)
         s = {"Authorization": f"Bearer {start['session']}"}
         assert start["voice_notes"] is False
@@ -388,11 +389,17 @@ def test_a_voice_note_comes_back_as_text_for_the_customer_to_check(db_url):
         assert c.post("/api/chat/voice", headers={**s, "Content-Type": "audio/webm"}, content=audio).status_code == 404
         h = login(c, "Sanath")
         v = c.get("/api/desk/settings", headers=h).json()["voice_notes"]
-        assert (v["available"], v["enabled"], v["on"]) == (False, True, False)  # not set up on this server
-        r = c.put("/api/desk/settings/voice-notes", headers=h, json={"enabled": False})
+        assert (v["available"], v["enabled"], v["on"]) == (False, False, False)  # no Sarvam key: not set up
+        r = c.put("/api/desk/settings/voice-notes", headers=h, json={"enabled": True})
         assert r.status_code == 409 and "not set up" in r.json()["error"]
         fake = FakeSpeech()
-        c.app.state.services.speech = fake
+        c.app.state.services.speech = fake  # a key: ready, but off until the desk switches it on
+        assert c.get("/api/desk/settings", headers=h).json()["voice_notes"]["available"] is True
+        assert c.get("/api/chat/messages", headers=s).json()["voice_notes"] is False
+        assert c.post("/api/chat/voice", headers={**s, "Content-Type": "audio/webm"}, content=audio).status_code == 404
+        assert fake.calls == []
+        r = c.put("/api/desk/settings/voice-notes", headers=h, json={"enabled": True}).json()
+        assert r["changed"] and r["voice_notes"]["on"] is True
         assert c.get("/api/chat/messages", headers=s).json()["voice_notes"] is True  # the page shows the mic
         before = len(c.get("/api/chat/messages", headers=s).json()["messages"])
         r = c.post("/api/chat/voice", headers={**s, "Content-Type": "audio/webm;codecs=opus"}, content=audio)
@@ -414,14 +421,15 @@ def test_a_voice_note_comes_back_as_text_for_the_customer_to_check(db_url):
         assert len(fake.calls) == calls
         assert c.put("/api/desk/settings/voice-notes", headers=h, json={"enabled": False}).json()["changed"] is False
         audit = [e for e in c.get("/api/desk/audit", headers=h).json()["events"] if e["type"] == "voice_notes_changed"]
-        assert [(e["actor"], e["data"]) for e in audit] == [("agent:Sanath", {"old": True, "new": False})]
-    with client(db_url, t, FakeLlm()) as c:  # a restart keeps the desk's choice
+        assert [(e["actor"], e["data"]) for e in audit] == [("agent:Sanath", {"old": True, "new": False}),
+                                                            ("agent:Sanath", {"old": False, "new": True})]
+    with client(db_url, t, FakeLlm(), voice_notes_enabled=True, **no_key) as c:  # the desk wins over .env
         c.app.state.services.speech = FakeSpeech()
         assert c.get("/api/desk/settings", headers=login(c)).json()["voice_notes"]["enabled"] is False
         start = chat_start(c)
         assert c.get("/api/chat/messages", headers={"Authorization": f"Bearer {start['session']}"}).json()["voice_notes"] is False
         c.put("/api/desk/settings/voice-notes", headers=login(c), json={"enabled": True})
-    with client(db_url, t, FakeLlm()) as c:
+    with client(db_url, t, FakeLlm(), **no_key) as c:
         start = chat_start(c)
         s = {"Authorization": f"Bearer {start['session']}", "Content-Type": "audio/webm"}
         c.app.state.services.speech = FakeSpeech(fail="busy")

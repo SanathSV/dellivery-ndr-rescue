@@ -874,8 +874,8 @@
   }
   setInterval(renderNight, 60000); // the pause starts and ends on the clock, not on a server push
 
-  // Voice notes in the customer chat on or off (27 Dec). Shown only where the server allows them
-  // (VOICE_NOTES_ENABLED and a Sarvam key): the audio goes to Sarvam unmasked.
+  // Voice notes in the customer chat on or off (27 Dec). Shown wherever the chat is on and a Sarvam key
+  // is set; VOICE_NOTES_ENABLED is only the starting value. The audio goes to Sarvam unmasked.
   let voiceSet = null;
   function renderVoice() {
     const b = $("voice-btn");
@@ -890,7 +890,8 @@
   $("voice-btn").addEventListener("click", () => {
     if (!voiceSet) return;
     const on = !voiceSet.on;
-    const ask = on ? "Switch voice notes on?\n\nCustomers get a mic in the chat. Their audio goes to Sarvam to be turned into text (a warning shows before every recording)."
+    const ask = on ? "Switch voice notes on?\n\nCustomers get a mic in the chat. Their audio goes to Sarvam unmasked to be turned into text (a warning shows before every recording). " +
+        "Make sure the Sarvam workspace keeps no data (0-day retention)."
       : "Switch voice notes off?\n\nThe mic disappears from every customer chat. Typed messages work as before.";
     if (!window.confirm(ask)) return;
     $("voice-btn").disabled = true;

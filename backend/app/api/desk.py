@@ -500,12 +500,12 @@ def _voice_state(svc: Services) -> dict[str, Any] | None:
 @router.put("/settings/voice-notes")
 async def update_voice_notes(body: VoiceNotesIn, request: Request, agent: str = Depends(agent_of)) -> Any:
     """Voice notes on or off for every customer chat, at once and with no restart. Saved, audited. Only where
-    the server allows them (VOICE_NOTES_ENABLED and a Sarvam key): the audio goes to Sarvam unmasked."""
+    the chat is on and a Sarvam key is set. The audio goes to Sarvam unmasked: 0-day retention there first."""
     svc = services(request)
     if svc.voice_notes is None:
         return error(503, "settings are not available")
     if svc.speech is None:
-        return error(409, "voice notes are not set up on this server (VOICE_NOTES_ENABLED and SARVAM_API_KEY)")
+        return error(409, "voice notes are not set up on this server (they need CHAT_ENABLED and SARVAM_API_KEY)")
     changed = await svc.voice_notes.update(agent, _now(svc), body.enabled)
     if changed:
         web(request).hub.publish(DESK_TOPIC, {"type": "settings_changed"})
